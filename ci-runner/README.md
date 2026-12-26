@@ -184,6 +184,15 @@ GitHub registration is offline or not registered, a local listener that is
 restarting/exited containers, GitHub-busy vs local-busy mismatches, queued jobs
 exceeding online idle runners, configured apps with no pairs, and data-source errors.
 
+**Job logs:** in an app tab, click **View logs** next to an active job (or a pair's
+current job) to open a log panel. While the job is running the server reads the
+runner's masked web-console log pages from `/home/runner/_diag/pages` — live output
+such as setup and test steps — via `GET /api/jobs/<app>/<job_id>/log`; the panel
+auto-refreshes every 2s with optional follow-tail. After the job completes (or if
+the runner is gone) it falls back to the GitHub Actions job log via `gh api`. Output
+is capped to the last 256 KiB and the panel links to the job on GitHub. (Steps whose
+own stdout is buffered may only appear once they flush or finish.)
+
 ## Add an app
 
 1. `apps/<app>.env` — `REPO_OWNER`, `REPO_NAME`, `STACK` (rails|expo|godot),

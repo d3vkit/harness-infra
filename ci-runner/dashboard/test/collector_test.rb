@@ -180,6 +180,36 @@ class CollectorTest < Minitest::Test
     [collector.collect, runner]
   end
 
+  def job_collector(runner)
+    RunnerDashboard::Collector.new(
+      apps_dir: @apps_dir,
+      runner: runner,
+      clock: -> { NOW }
+    )
+  end
+
+  def active_snapshot(job_id: 160, runner_name: 'kyra-mac-runner-1', container: 'kyra-runner-1-runner-1')
+    {
+      'apps' => [{
+        'app' => 'kyra',
+        'active_jobs' => [{
+          'id' => job_id,
+          'name' => 'test',
+          'workflow' => 'CI',
+          'head_branch' => 'feature',
+          'run_number' => 8,
+          'runner_name' => runner_name,
+          'html_url' => 'https://github.com/d3vkit/kyra_api/actions/runs/101/job/3'
+        }],
+        'pairs' => [{
+          'runner_name' => runner_name,
+          'containers' => { 'runner' => { 'name' => container, 'state' => 'running' } },
+          'current_job' => { 'id' => job_id }
+        }]
+      }]
+    }
+  end
+
   def test_healthy_idle_pair_snapshot
     write_app('kyra')
     containers = kyra_containers
@@ -212,6 +242,7 @@ class CollectorTest < Minitest::Test
     assert_equal 3600, pair['containers']['runner']['uptime_seconds']
     assert_equal 'healthy', pair['containers']['dind']['health']
     assert_equal 'idle', pair['lifecycle']['state']
+    assert_nil pair['current_job']
     assert_equal true, pair['github']['registered']
     assert_equal 'online', pair['github']['status']
     assert_equal false, pair['github']['busy']
@@ -496,5 +527,101 @@ class CollectorTest < Minitest::Test
 
   def containers_ids(containers)
     containers.map { |c| c['Id'] }.join("\n")
+  end
+
+  def test_idle_runner_does_not_show_stale_log_current_job
+    write_app('kyra')
+    logs = { 'kyra-runner-1-runner-1' => "WORKER=0\n2026-12-26 10:55:00Z: Running job: test\n2026-12-26 10:55:30Z: completed with result: Succeeded\n" }
+    snapshot, = collect(containers: kyra_containers, logs: logs)
+    pair = snapshot['apps'].first['pairs'].first
+    assert_equal 'idle', pair['lifecycle']['state']
+    assert_equal 'test', pair['lifecycle']['current_job']
+    assert_nil pair['current_job']
+  end
+
+  def test_job_log_reads_live_pages_from_running_runner
+    write_app('kyra')
+    log_text = "2026-12-26T11:22:40Z ##[group]Run RSpec\n2026-12-26T11:22:41Z 12 examples, 0 failures\n"
+    runner = FakeRunner.new do |argv|
+      if argv[0] == 'docker' && argv[1] == 'exec' && argv[2] == 'kyra-runner-1-runner-1'
+        ok(log_text)
+      else
+        fail_result("unexpected command: #{argv.inspect}")
+      end
+    end
+    result = job_collector(runner).job_log('kyra', 160, active_snapshot)
+
+    assert_equal true, result['available']
+    assert_equal 'runner-log', result['source']
+    assert_equal 'running', result['state']
+    assert_includes result['content'], '12 examples, 0 failures'
+    assert_equal 'test', result['job']['name']
+    assert_equal 160, result['job']['id']
+    assert_equal NOW.iso8601, result['fetched_at']
+    refute(result['truncated'])
+  end
+
+  def test_job_log_falls_back_to_github_for_completed_job_and_strips_bom
+    write_app('kyra')
+    runner = FakeRunner.new do |argv|
+      if argv[0] == 'gh' && argv[1] == 'api' && argv[2] == '/repos/d3vkit/kyra_api/actions/jobs/999/logs'
+        ok("\uFEFF2026-12-26T11:00:00Z 5 examples, 0 failures\n")
+      else
+        fail_result("unexpected command: #{argv.inspect}")
+      end
+    end
+    snapshot = { 'apps' => [{ 'app' => 'kyra', 'active_jobs' => [], 'pairs' => [] }] }
+    result = job_collector(runner).job_log('kyra', 999, snapshot)
+
+    assert_equal true, result['available']
+    assert_equal 'github', result['source']
+    assert_equal 'completed', result['state']
+    assert_equal "2026-12-26T11:00:00Z 5 examples, 0 failures\n", result['content']
+    refute(result['content'].start_with?("\uFEFF"))
+  end
+
+  def test_job_log_waiting_when_running_runner_has_no_pages_yet
+    write_app('kyra')
+    runner = FakeRunner.new do |argv|
+      if argv[0] == 'docker' && argv[1] == 'exec'
+        ok('')
+      else
+        fail_result("unexpected command: #{argv.inspect}")
+      end
+    end
+    result = job_collector(runner).job_log('kyra', 160, active_snapshot)
+
+    assert_equal false, result['available']
+    assert_equal 'running', result['state']
+    assert_includes result['error'], 'waiting for log output'
+    assert_empty result['content']
+    refute(runner.calls.any? { |argv| argv[0] == 'gh' })
+  end
+
+  def test_job_log_truncates_to_tail_and_redacts_secrets
+    write_app('kyra', secret: 'ghp_log_secret')
+    log_text = ('A' * 300_000) + "\nghp_log_secret LAST LINE\n"
+    runner = FakeRunner.new do |argv|
+      if argv[0] == 'docker' && argv[1] == 'exec'
+        ok(log_text)
+      else
+        fail_result("unexpected command: #{argv.inspect}")
+      end
+    end
+    result = job_collector(runner).job_log('kyra', 160, active_snapshot)
+
+    assert_equal true, result['available']
+    assert_equal true, result['truncated']
+    assert_operator result['bytes'], :<=, RunnerDashboard::Collector::MAX_LOG_BYTES
+    assert_operator result['total_bytes'], :>=, 300_000
+    assert_includes result['content'], 'LAST LINE'
+    refute_includes result['content'], 'ghp_log_secret'
+    assert_includes result['content'], '[REDACTED]'
+  end
+
+  def test_job_log_reports_unknown_app
+    result = job_collector(FakeRunner.new { |argv| fail_result("unexpected #{argv.inspect}") }).job_log('nope', 1, nil)
+    assert_equal false, result['available']
+    assert_includes result['error'], 'unknown app'
   end
 end

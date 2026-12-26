@@ -210,6 +210,10 @@ module RunnerDashboard
     end
 
     def route(client, path, head)
+      if (match = path.match(%r{\A/api/jobs/([A-Za-z0-9_-]+)/(\d+)/log\z}))
+        handle_job_log(client, match[1], match[2], head)
+        return
+      end
       case path
       when '/healthz'
         send_json(client, { 'ok' => true }, head)
@@ -228,6 +232,21 @@ module RunnerDashboard
           send_text(client, 404, 'Not Found', "Not found\n", head)
         end
       end
+    end
+
+    def handle_job_log(client, app, job_id, head)
+      current_snapshot = snapshot
+      result =
+        if @collector.respond_to?(:job_log)
+          @collector.job_log(app, job_id, current_snapshot)
+        else
+          { 'app' => app, 'job_id' => job_id, 'available' => false, 'error' => 'job logs unavailable' }
+        end
+      send_json(client, result, head)
+    rescue StandardError => e
+      log("job log error: #{e.class}: #{e.message}")
+      send_json(client, { 'app' => app, 'job_id' => job_id, 'available' => false,
+                          'error' => 'job log fetch failed' }, head)
     end
 
     def serve_static(client, filename, content_type, head)

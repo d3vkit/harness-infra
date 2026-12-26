@@ -51,6 +51,11 @@ jobs, and resource usage. Read its alert banner first:
   persistent mismatch points at a stuck listener or stale session.
 - **Data-source errors** — e.g. `gh` unauthenticated or Docker unavailable; the dashboard
   still renders whatever local data it could collect.
+- **Job output** — in an app tab, click **View logs** on an active/current job to open the
+  live log panel. It streams the runner's local log pages while the job runs (auto-refresh
+  every 2s, optional follow-tail) and falls back to the GitHub Actions job log after it
+  completes; output is capped to the last 256 KiB. Some steps buffer their own stdout, so
+  their output may appear later or at completion.
 - Use `bin/runner-dashboard --once` for a JSON snapshot in scripts or while debugging.
 
 A runner that has gone **silently offline** — up in `docker ps` (and maybe still "online" on

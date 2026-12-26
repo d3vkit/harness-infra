@@ -189,6 +189,12 @@ module RunnerDashboard
       if pgrep -f 'Runner\.Worker' >/dev/null 2>&1; then echo WORKER=1; else echo WORKER=0; fi
       if [ -f /home/runner/_run.log ]; then tail -n 40 /home/runner/_run.log; fi
     SH
+    LOG_EXEC_SCRIPT = <<~'SH'
+      d=/home/runner/_diag/pages
+      [ -d "$d" ] || exit 0
+      ( find "$d" -maxdepth 1 -type f -name '*.log' -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2- | while IFS= read -r f; do cat "$f"; done ) | tail -c 1048576
+    SH
+    MAX_LOG_BYTES = 256 * 1024
 
     def initialize(options = {})
       @apps_dir = options.fetch(:apps_dir, default_apps_dir)
@@ -241,6 +247,91 @@ module RunnerDashboard
       }
     end
 
+    # Fetches the log output for one GitHub Actions job.
+    #
+    # While the job is active, the runner container writes masked web-console
+    # log pages under /home/runner/_diag/pages; those give live output without
+    # waiting for GitHub. Once the job is no longer active (or the local read
+    # fails), fall back to the GitHub Actions job-logs API via `gh api`.
+    def job_log(app_name, job_id, snapshot = nil)
+      @secrets ||= []
+      job_id_s = job_id.to_s
+      result = {
+        'app' => app_name,
+        'job_id' => job_id_s,
+        'job' => nil,
+        'state' => 'unknown',
+        'source' => nil,
+        'available' => false,
+        'content' => '',
+        'bytes' => 0,
+        'total_bytes' => 0,
+        'truncated' => false,
+        'fetched_at' => now_time.utc.iso8601,
+        'error' => nil
+      }
+      app_cfg = discover_apps.find { |app| app['app'] == app_name }
+      unless app_cfg
+        result['error'] = "unknown app #{app_name}"
+        return result
+      end
+      app_snap = snapshot && (snapshot['apps'] || []).find { |app| app['app'] == app_name }
+      active_job = app_snap && (app_snap['active_jobs'] || []).find { |job| job['id'].to_s == job_id_s }
+      result['job'] = job_summary(active_job) if active_job
+      result['state'] = active_job ? 'running' : 'completed'
+
+      content = nil
+      local_error = nil
+      local_empty = false
+      if active_job
+        pair = find_pair_for_job(app_snap, active_job, job_id_s)
+        runner = pair && pair['containers'] && pair['containers']['runner']
+        if runner && runner['state'] == 'running'
+          local = @runner.call([@docker_bin, 'exec', runner['name'], 'sh', '-c', LOG_EXEC_SCRIPT], 12)
+          if local.ok?
+            raw = normalize_log_text(local.stdout)
+            if raw.strip.empty?
+              local_empty = true
+            else
+              content = raw
+              result['source'] = 'runner-log'
+            end
+          else
+            local_error = safe_error(local.error || local.stderr)
+          end
+        end
+      end
+
+      if content.nil? && !local_empty
+        github = fetch_github_job_log(app_cfg, job_id_s)
+        if github[:ok]
+          content = github[:content]
+          result['source'] ||= 'github'
+        else
+          result['error'] = local_error || github[:error]
+        end
+      end
+
+      if content
+        trimmed, truncated, total_bytes = truncate_log(redact(content))
+        result['content'] = trimmed
+        result['bytes'] = trimmed.bytesize
+        result['total_bytes'] = total_bytes
+        result['truncated'] = truncated
+        result['available'] = !trimmed.empty?
+        result['error'] = nil if result['available']
+      elsif local_empty
+        result['error'] = 'waiting for log output from the runner'
+      elsif result['error'].nil?
+        result['error'] = local_error || 'log output unavailable'
+      end
+      result
+    rescue StandardError => e
+      result ||= { 'app' => app_name, 'job_id' => job_id.to_s, 'available' => false }
+      result['error'] = safe_error("#{e.class}: #{e.message}")
+      result
+    end
+
     private
 
     def default_apps_dir
@@ -262,6 +353,100 @@ module RunnerDashboard
 
     def safe_error(text)
       redact(text.to_s.strip)[0, 400]
+    end
+
+    def job_summary(job)
+      return nil unless job
+      keys = %w[id name workflow head_branch run_number run_id html_url runner_name started_at labels]
+      summary = {}
+      keys.each { |key| summary[key] = job[key] if job.key?(key) }
+      summary
+    end
+
+    def find_pair_for_job(app_snap, active_job, job_id)
+      pairs = app_snap ? (app_snap['pairs'] || []) : []
+      pairs.find { |pair| pair['runner_name'] == active_job['runner_name'] } ||
+        pairs.find do |pair|
+          pair['current_job'] && pair['current_job']['id'].to_s == job_id
+        end
+    end
+
+    def fetch_github_job_log(app_cfg, job_id)
+      owner = app_cfg['repo_owner']
+      repo = app_cfg['repo_name']
+      slug = app_cfg['repo']
+      path = "/repos/#{owner}/#{repo}/actions/jobs/#{job_id}/logs"
+      gh_error = nil
+      unless @gh_unavailable
+        res = @runner.call([@gh_bin, 'api', path], 25)
+        if res.ok?
+          body = normalize_log_text(res.stdout)
+          return { ok: true, content: body } if !body.strip.empty? && !blob_not_found?(body)
+          gh_error = "job logs not available yet for #{slug}"
+        else
+          err = res.error || res.stderr
+          if gh_unavailable_error?(err)
+            @gh_unavailable = true
+            @gh_unavailable_reason = safe_error(err.to_s.lines.first.to_s.strip)
+          end
+          gh_error = github_log_error_message(err, slug)
+        end
+      end
+
+      pat = app_cfg['_pat']
+      if !pat.nil? && !pat.empty?
+        res = @runner.call(
+          [@curl_bin, '-sSL', '-w', "\n%{http_code}", '-H', "Authorization: Bearer #{pat}",
+           '-H', 'Accept: application/vnd.github+json',
+           '-H', 'X-GitHub-Api-Version: 2022-11-28',
+           "https://api.github.com#{path}"],
+          25
+        )
+        unless res.ok?
+          return { ok: false, error: "GitHub job logs unreachable for #{slug} (#{safe_error(res.error || res.stderr)})" }
+        end
+        lines = res.stdout.lines
+        code = lines.last ? lines.last.strip : ''
+        body = normalize_log_text(lines[0...-1].join)
+        if code =~ /\A2\d\d\z/ && !body.strip.empty? && !blob_not_found?(body)
+          return { ok: true, content: body }
+        end
+        return { ok: false, error: "GitHub job logs 401 for #{slug} — token invalid or expired" } if code == '401'
+        return { ok: false, error: "GitHub job logs 403 for #{slug} — token lacks Actions read" } if code == '403'
+        return { ok: false, error: "job logs not available yet for #{slug}" } if code == '404' || code =~ /\A2\d\d\z/
+        return { ok: false, error: "GitHub job logs HTTP #{code.empty? ? 'no status' : code} for #{slug}" }
+      end
+
+      { ok: false, error: gh_error || "gh unavailable: #{@gh_unavailable_reason || 'not found'}; per-app PAT cannot read job logs" }
+    end
+
+    def github_log_error_message(err, slug)
+      text = safe_error(err.to_s.lines.first.to_s.strip)
+      text = 'gh api job logs failed' if text.empty?
+      "#{text} (job logs for #{slug})"
+    end
+
+    def normalize_log_text(raw)
+      text = raw.to_s.dup
+      text.force_encoding('UTF-8')
+      text = text.scrub('?')
+      text.delete_prefix("\uFEFF")
+    end
+
+    def blob_not_found?(text)
+      text.include?('<Code>BlobNotFound</Code>') ||
+        (text.lstrip.start_with?('<?xml') && text.include?('BlobNotFound'))
+    end
+
+    def truncate_log(text)
+      total = text.bytesize
+      return [text, false, total] if total <= MAX_LOG_BYTES
+
+      tail = text.byteslice(total - MAX_LOG_BYTES, MAX_LOG_BYTES)
+      tail = tail.force_encoding('UTF-8').scrub('?')
+      first_newline = tail.index("\n")
+      tail = tail[(first_newline + 1)..-1] if first_newline && first_newline < 4096
+      [tail, true, total]
     end
 
     def discover_apps
@@ -478,7 +663,7 @@ module RunnerDashboard
         matched = active_jobs.find { |job| job['runner_name'] == pair['runner_name'] }
         if matched
           pair['current_job'] = matched.merge('source' => 'github')
-        elsif pair['lifecycle']['current_job']
+        elsif pair['lifecycle']['state'] == 'busy' && pair['lifecycle']['current_job']
           pair['current_job'] = {
             'name' => pair['lifecycle']['current_job'],
             'source' => 'log'
@@ -661,6 +846,7 @@ module RunnerDashboard
           self_hosted = labels.any? { |l| l.to_s.downcase == 'self-hosted' }
           next unless self_hosted
           entry = {
+            'id' => job['id'],
             'name' => job['name'],
             'status' => job['status'],
             'conclusion' => job['conclusion'],
