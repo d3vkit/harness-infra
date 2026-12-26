@@ -20,7 +20,13 @@ here, like the shared Postgres and the global rule tiers.
 
 Each runner shares its own dind's network namespace, so the job's `services:` land
 on `localhost` exactly like a hosted runner — the app's `ci.yml` only needs
-`runs-on: [self-hosted, …, <app>]`.
+`runs-on: [self-hosted, …, <app>]`. Each pair also shares a per-pair `runner-work`
+volume at `/home/runner/_work` between `runner` and `dind`, so bind mounts of workspace
+paths resolve in the nested daemon instead of becoming empty directories (VEN-1522/VEN-1523).
+`entrypoint.sh` chowns the fresh volume to `runner` (and recursively repairs any nested
+root-owned entries without following symlinks), prunes stale top-level workspace dirs
+and `_work/_temp`, and preserves the current repo's warm checkout plus `_tool`/`_actions`
+caches; see [`ci-runner/README.md`](../../ci-runner/README.md#how-it-works).
 
 ## Run runners for an app
 
@@ -35,6 +41,16 @@ bin/runner-dashboard                               # read-only web view of all a
 
 `reset` recovers runners stuck after a restart/cutover (same-name GitHub
 "session already exists" conflicts): it clears the app's registrations and re-registers fresh.
+
+After pulling a change to `ci-runner/compose.yaml` and/or `ci-runner/entrypoint.sh` (for
+example the shared `runner-work` workspace volume), **rebuild the base image** and recreate
+every existing pair with `bin/ci-runner <app> reset N`, where `N` is the current replica
+count (e.g. `reset 2` when scaled to two; `reset` alone defaults to 1 or
+`CI_RUNNER_REPLICAS`), or `down` then `up N`. Do **not** use `SKIP_IMAGE_BUILD=1` for this
+migration: `entrypoint.sh` is baked into `harness-runner:base`, so an old image's entrypoint
+will not chown `/home/runner/_work`. Compose only adds the new mount when it recreates the
+containers. The `runner-work` volume itself survives `down`/`reset`, like `bundle-cache`
+and `dind-storage`; remove `<project>_runner-work` to wipe the workspace and its caches.
 
 `bin/runner-dashboard` gives the at-a-glance view across every configured app: container and
 dind health, GitHub online/busy state, the local runner lifecycle, current/queued self-hosted

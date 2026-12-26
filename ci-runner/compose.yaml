@@ -6,6 +6,9 @@
 #             (network_mode: service:dind), so service ports published by dind are
 #             reachable at localhost:<port> inside the runner — identical to a hosted
 #             ubuntu-latest runner, so the app's ci.yml needs no changes.
+#             Both services also mount the same per-pair runner-work volume at
+#             /home/runner/_work, so docker commands that bind-mount a workspace path
+#             resolve it in dind's filesystem (VEN-1522/VEN-1523).
 #
 # All app/stack specifics come from the environment (set by bin/ci-runner):
 #   RUNNER_IMAGE   the per-stack image, e.g. harness-runner:rails
@@ -26,6 +29,10 @@ services:
       DOCKER_TLS_CERTDIR: ""    # serve plain tcp://0.0.0.0:2375 (never published off-box)
     volumes:
       - dind-storage:/var/lib/docker
+      # Shared with runner so bind-mount sources under the checkout (e.g. Supabase CLI
+      # email templates) exist for the daemon. Without this Docker silently creates an
+      # empty directory for a missing path and containers start without their files.
+      - runner-work:/home/runner/_work
     healthcheck:
       test: ["CMD", "docker", "info"]
       interval: 5s
@@ -75,7 +82,10 @@ services:
       # here (kyra does); a warm bundle then makes `bundle install` a fast incremental
       # no-op across ephemeral jobs instead of a network cache round-trip every run.
       - bundle-cache:/home/runner/.bundle-cache
+      # Shared with dind (see above). entrypoint.sh takes ownership before checkout writes.
+      - runner-work:/home/runner/_work
 
 volumes:
   dind-storage:
   bundle-cache:
+  runner-work:

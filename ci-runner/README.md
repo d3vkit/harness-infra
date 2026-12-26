@@ -28,6 +28,36 @@ runner — the app's `ci.yml` needs no changes beyond `runs-on: [self-hosted, �
 Runners are **ephemeral** (one job, then re-register). Run **N pairs** for
 concurrency.
 
+Each pair also mounts one per-pair `runner-work` named volume at `/home/runner/_work` in
+**both** `runner` and `dind`. A job step runs in `runner`, but its `docker` commands talk
+to the daemon in `dind`, so any bind mount of a workspace path (for example the Supabase
+CLI's email templates) must resolve in dind's filesystem too. Without the shared volume
+Docker silently creates an empty directory for the missing bind source and the container
+starts without its files (VEN-1522/VEN-1523).
+
+- **Ownership:** a fresh named volume is root-owned (dind starts first and runs as root,
+  and neither image has `/home/runner/_work`). `entrypoint.sh` chowns it to the `runner`
+  user before `config.sh`/checkout, then recursively scans the workspace without following
+  symlinks and chowns the tree again if any nested entry dind created as root remains.
+- **Cleanup:** at each ephemeral cycle start, `entrypoint.sh` removes stale top-level
+  checkout dirs (anything other than the current `REPO_NAME` and runner-managed `_*` dirs)
+  and clears `_work/_temp`; the current repo's warm checkout and `_tool`/`_actions` caches
+  are preserved. The volume persists across `down`/`reset`; remove
+  `<project>_runner-work` to wipe it completely.
+- **Per pair, not shared:** `bin/ci-runner` uses one Compose project per pair
+  (`<app>-runner-N`), so Compose namespaces each pair's volume as
+  `<app>-runner-N_runner-work` (`kyra-runner-1_runner-work`, `kyra-runner-2_runner-work`,
+  …). Pairs never share a workspace.
+- **Migration:** this change needs both recreated pairs **and a rebuilt base image**:
+  `entrypoint.sh` is baked into `harness-runner:base`, so the new ownership repair only
+  exists after rebuilding. Do **not** use `SKIP_IMAGE_BUILD=1` for this migration — it
+  reuses an old image whose entrypoint never chowns `/home/runner/_work`. Recreate every
+  existing replica with `bin/ci-runner <app> reset N`, where `N` is the current replica
+  count (e.g. `reset 2` when scaled to two; the default is 1 or `CI_RUNNER_REPLICAS`), or
+  `down` then `up N`. Old bogus empty directories Docker created under
+  `/home/runner/_work` in dind's container layer are removed with the old container and,
+  once the mount exists, shadowed by the volume.
+
 ```
 ci-runner/
   images/base/Dockerfile      # stack-agnostic: actions runner, docker CLI, tool cache, tzdata, python3
@@ -264,9 +294,16 @@ Given that, the rest is hygiene rather than defence:
     images do.
   - The runner container is restarted, never recreated, so its filesystem carries over.
     `entrypoint.sh` clears `/tmp` and `_diag` each cycle; `_work/` is kept deliberately
-    (warm checkout + tool cache). A job that wedges `/home/runner` therefore poisons that
-    pair until `down`/`reset` — a second cause of "stuck runners" besides the GitHub-side
-    session conflicts.
+    (warm checkout + tool cache) and now lives in the shared `runner-work` volume, so it
+    also survives `down`/`reset`. `entrypoint.sh` prunes stale top-level workspace dirs
+    and `_work/_temp`, but a job that wedges the current checkout or the `_tool`/`_actions`
+    caches poisons that pair until the volume is removed
+    (`docker volume rm <project>_runner-work`) — a second cause of "stuck runners" besides
+    the GitHub-side session conflicts.
+  - `runner-work` is mounted in **both** `runner` and `dind`, so the job's nested daemon
+    can bind-mount the checkout. That is scoped to `/home/runner/_work` and does not
+    widen the pair's existing trust boundary: a job already has root and an unauthenticated
+    privileged dind (above), and `_work` holds only the checkout and tool/action caches.
 
 **Do not put an `ANTHROPIC_API_KEY` (or any cross-app secret) on this VM.** The
 adversarial-review merge gate (VEN-1526, `ci-review/`) needs an Anthropic key but
