@@ -327,7 +327,7 @@
           job.workflow ? h('span', { class: 'job-meta', text: job.workflow }) : null,
           job.head_branch ? h('span', { class: 'job-meta', text: job.head_branch }) : null,
           job.run_number ? h('span', { class: 'job-meta', text: 'run #' + job.run_number }) : null,
-          job.html_url ? safeGithubLink(job.html_url, 'view run') : null,
+          job.html_url ? safeGithubLink(job.html_url, 'GitHub') : null,
           job.id && appName ? logButton(appName, job) : null,
           job.started_at ? h('span', { class: 'job-meta', text: 'started ' + relativeTime(job.started_at) }) : null,
           job.source ? h('span', { class: 'job-meta', text: '(source: ' + job.source + ')' }) : null
@@ -384,10 +384,44 @@
           job.head_branch ? h('span', { class: 'job-meta', text: job.head_branch }) : null,
           job.run_number ? h('span', { class: 'job-meta', text: 'run #' + job.run_number }) : null,
           job.labels && job.labels.length ? h('span', { class: 'job-meta', text: '[' + job.labels.join(', ') + ']' }) : null,
-          job.html_url ? safeGithubLink(job.html_url, 'view run') : null,
+          job.html_url ? safeGithubLink(job.html_url, 'GitHub') : null,
           allowLogs && job.id && appName ? logButton(appName, job) : null
         );
       }))
+    );
+  }
+
+  function renderLatestRun(app, latest) {
+    const header = h('div', { class: 'job-line' },
+      h('span', { class: 'job-meta', text: 'Latest run:' }),
+      h('span', { class: 'job-name', text: latest.name + ' #' + latest.run_number }),
+      h('span', {
+        class: 'job-meta',
+        text: (latest.conclusion || latest.status) +
+          (latest.head_branch ? ' · ' + latest.head_branch : '') +
+          ' · ' + relativeTime(latest.updated_at)
+      }),
+      latest.html_url ? safeGithubLink(latest.html_url, 'GitHub run') : null
+    );
+    const jobs = latest.jobs || [];
+    if (jobs.length === 0) {
+      return h('div', { class: 'latest-run' }, header);
+    }
+    const items = jobs.map(function (job) {
+      return h('li', null,
+        h('span', { class: 'job-name', text: job.name }),
+        h('span', { class: 'job-meta', text: job.conclusion || job.status || 'unknown' }),
+        job.runner_name ? h('span', { class: 'job-meta', text: job.runner_name }) : null,
+        job.id ? logButton(app.app, job) : null,
+        job.html_url ? safeGithubLink(job.html_url, 'GitHub') : null
+      );
+    });
+    return h('div', { class: 'latest-run' },
+      header,
+      h('details', { class: 'run-jobs', open: '' },
+        h('summary', { text: 'Jobs in latest run (' + jobs.length + ') — view logs locally' }),
+        h('ul', { class: 'jobs-list' }, items)
+      )
     );
   }
 
@@ -411,14 +445,7 @@
     if (githubErrors.runs) errorNotes.push(h('p', { class: 'empty-note', text: 'GitHub runs error: ' + githubErrors.runs }));
 
     const latest = app.latest_run;
-    const latestNode = latest
-      ? h('div', { class: 'job-line' },
-          h('span', { class: 'job-meta', text: 'Latest run:' }),
-          h('span', { class: 'job-name', text: latest.name + ' #' + latest.run_number }),
-          h('span', { class: 'job-meta', text: (latest.conclusion || latest.status) + (latest.head_branch ? ' · ' + latest.head_branch : '') + ' · ' + relativeTime(latest.updated_at) }),
-          latest.html_url ? safeGithubLink(latest.html_url, 'view run') : null
-        )
-      : null;
+    const latestNode = latest ? renderLatestRun(app, latest) : null;
 
     return h('article', { class: classes.join(' ') },
       h('div', { class: 'app-head' },

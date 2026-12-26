@@ -206,6 +206,7 @@ module RunnerDashboard
       @env = options.fetch(:env, ENV)
       @gh_unavailable = false
       @gh_unavailable_reason = nil
+      @latest_jobs_cache = {}
     end
 
     def collect
@@ -820,18 +821,23 @@ module RunnerDashboard
       return { 'error' => data, 'active_jobs' => [], 'queued_jobs' => [], 'latest_run' => nil } unless status == :ok
       runs = data['workflow_runs'] || []
       latest = runs.find { |r| r['status'] == 'completed' }
-      latest_summary = latest && {
-        'name' => latest['name'],
-        'status' => latest['status'],
-        'conclusion' => latest['conclusion'],
-        'head_branch' => latest['head_branch'],
-        'run_number' => latest['run_number'],
-        'updated_at' => latest['updated_at'],
-        'html_url' => latest['html_url']
-      }
       active_jobs = []
       queued_jobs = []
       job_errors = []
+      latest_summary = nil
+      if latest
+        latest_summary = {
+          'id' => latest['id'],
+          'name' => latest['name'],
+          'status' => latest['status'],
+          'conclusion' => latest['conclusion'],
+          'head_branch' => latest['head_branch'],
+          'run_number' => latest['run_number'],
+          'updated_at' => latest['updated_at'],
+          'html_url' => latest['html_url'],
+          'jobs' => fetch_latest_run_jobs(app, base, latest, job_errors)
+        }
+      end
       active_runs = runs.reject { |r| r['status'] == 'completed' }.first(10)
       active_runs.each do |run|
         jobs_status, jobs_data = github_get_json(
@@ -845,20 +851,7 @@ module RunnerDashboard
           labels = job['labels'] || []
           self_hosted = labels.any? { |l| l.to_s.downcase == 'self-hosted' }
           next unless self_hosted
-          entry = {
-            'id' => job['id'],
-            'name' => job['name'],
-            'status' => job['status'],
-            'conclusion' => job['conclusion'],
-            'workflow' => run['name'],
-            'head_branch' => run['head_branch'],
-            'run_number' => run['run_number'],
-            'run_id' => run['id'],
-            'html_url' => job['html_url'] || run['html_url'],
-            'labels' => labels,
-            'started_at' => job['started_at'],
-            'runner_name' => job['runner_name']
-          }
+          entry = build_job_entry(job, run)
           case job['status']
           when 'in_progress' then active_jobs << entry
           when 'queued', 'waiting', 'pending', 'requested' then queued_jobs << entry
@@ -870,6 +863,45 @@ module RunnerDashboard
         'active_jobs' => active_jobs,
         'queued_jobs' => queued_jobs,
         'latest_run' => latest_summary
+      }
+    end
+
+    def fetch_latest_run_jobs(app, base, run, job_errors)
+      cache_key = "#{app['app']}:#{run['id']}"
+      cached = @latest_jobs_cache[cache_key]
+      return cached if cached
+
+      jobs_status, jobs_data = github_get_json(
+        "#{base}/actions/runs/#{run['id']}/jobs?per_page=100", nil, app['repo']
+      )
+      if jobs_status == :error
+        job_errors << jobs_data.to_s
+        return []
+      end
+      jobs = (jobs_data['jobs'] || []).reject do |job|
+        job['conclusion'] == 'skipped' || job['status'] == 'skipped'
+      end.map do |job|
+        build_job_entry(job, run)
+      end
+      @latest_jobs_cache[cache_key] = jobs
+      jobs
+    end
+
+    def build_job_entry(job, run)
+      {
+        'id' => job['id'],
+        'name' => job['name'],
+        'status' => job['status'],
+        'conclusion' => job['conclusion'],
+        'workflow' => run['name'],
+        'head_branch' => run['head_branch'],
+        'run_number' => run['run_number'],
+        'run_id' => run['id'],
+        'html_url' => job['html_url'] || run['html_url'],
+        'labels' => job['labels'] || [],
+        'started_at' => job['started_at'],
+        'completed_at' => job['completed_at'],
+        'runner_name' => job['runner_name']
       }
     end
 

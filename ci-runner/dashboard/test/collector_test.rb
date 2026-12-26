@@ -130,6 +130,29 @@ class CollectorTest < Minitest::Test
           'updated_at' => '2026-12-26T10:50:00Z',
           'html_url' => 'https://github.com/d3vkit/kyra_api/actions/runs/100'
         }]
+      )),
+      '/repos/d3vkit/kyra_api/actions/runs/100/jobs?per_page=100' => ok(JSON.generate(
+        'total_count' => 3,
+        'jobs' => [
+          {
+            'id' => 9001, 'name' => 'test', 'status' => 'completed', 'conclusion' => 'success',
+            'labels' => ['self-hosted', 'linux', 'kyra'], 'runner_name' => 'kyra-mac-runner-1',
+            'started_at' => '2026-12-26T10:40:00Z', 'completed_at' => '2026-12-26T10:45:00Z',
+            'html_url' => 'https://github.com/d3vkit/kyra_api/actions/runs/100/job/9001'
+          },
+          {
+            'id' => 9002, 'name' => 'supabase-parity', 'status' => 'completed', 'conclusion' => 'skipped',
+            'labels' => ['self-hosted', 'linux', 'kyra'], 'runner_name' => nil,
+            'started_at' => nil, 'completed_at' => nil,
+            'html_url' => 'https://github.com/d3vkit/kyra_api/actions/runs/100/job/9002'
+          },
+          {
+            'id' => 9003, 'name' => 'auth-e2e', 'status' => 'completed', 'conclusion' => 'success',
+            'labels' => ['ubuntu-latest'], 'runner_name' => 'GitHub Actions 100000',
+            'started_at' => '2026-12-26T10:40:00Z', 'completed_at' => '2026-12-26T10:44:00Z',
+            'html_url' => 'https://github.com/d3vkit/kyra_api/actions/runs/100/job/9003'
+          }
+        ]
       ))
     }
   end
@@ -254,8 +277,32 @@ class CollectorTest < Minitest::Test
 
     assert_equal 'CI', app['latest_run']['name']
     assert_equal 'success', app['latest_run']['conclusion']
+    assert_equal 100, app['latest_run']['id']
+    jobs = app['latest_run']['jobs']
+    assert_equal 2, jobs.length
+    assert_equal %w[test auth-e2e], jobs.map { |job| job['name'] }
+    assert_equal 9001, jobs.first['id']
+    assert_equal 'kyra-mac-runner-1', jobs.first['runner_name']
     assert_equal 0, app['active_jobs'].length
     assert_equal 0, app['queued_jobs'].length
+  end
+
+  def test_latest_run_jobs_are_cached_per_run
+    write_app('kyra')
+    runner = build_runner(containers: kyra_containers)
+    collector = RunnerDashboard::Collector.new(
+      apps_dir: @apps_dir,
+      runner: runner,
+      clock: -> { NOW }
+    )
+    first = collector.collect
+    second = collector.collect
+    assert_equal 2, first['apps'].first['latest_run']['jobs'].length
+    assert_equal 2, second['apps'].first['latest_run']['jobs'].length
+    job_calls = runner.calls.count do |argv|
+      argv[0] == 'gh' && argv[2] == '/repos/d3vkit/kyra_api/actions/runs/100/jobs?per_page=100'
+    end
+    assert_equal 1, job_calls
   end
 
   def test_log_lifecycle_states
