@@ -10,7 +10,19 @@
     fetchError: null,
     loading: false,
     activeTab: { type: 'overview' },
-    logViewer: null
+    logViewer: null,
+    archive: {
+      loaded: false,
+      loading: false,
+      actionsEnabled: true,
+      running: false,
+      currentRunId: null,
+      runs: [],
+      displayedRun: null,
+      pollTimer: null,
+      lastPreview: null,
+      confirmOpen: false
+    }
   };
 
   function h(tag, attrs) {
@@ -148,11 +160,15 @@
   }
 
   function hashForTab(tab) {
-    return tab && tab.type === 'app' ? appRoute(tab.app) : '#/overview';
+    if (!tab) return '#/overview';
+    if (tab.type === 'app') return appRoute(tab.app);
+    if (tab.type === 'archive') return '#/archive';
+    return '#/overview';
   }
 
   function readTabFromHash() {
     const hash = window.location.hash || '';
+    if (hash === '#/archive') return { type: 'archive' };
     const match = hash.match(/^#\/app\/(.+)$/);
     if (match) {
       let name = match[1];
@@ -499,13 +515,15 @@
   }
 
   function renderTabs(apps, activeTab) {
-    const tabs = [{ type: 'overview', label: 'Overview' }].concat(apps.map(function (app) {
-      return { type: 'app', app: app.app, label: app.app, health: app.health };
-    }));
+    const tabs = [{ type: 'overview', label: 'Overview' }]
+      .concat(apps.map(function (app) {
+        return { type: 'app', app: app.app, label: app.app, health: app.health };
+      }))
+      .concat([{ type: 'archive', label: 'Archive' }]);
     const buttons = tabs.map(function (tab) {
       const selected = tab.type === activeTab.type &&
         (tab.type !== 'app' || tab.app === activeTab.app);
-      const idSuffix = tab.type === 'app' ? 'app-' + tab.app : 'overview';
+      const idSuffix = tab.type === 'app' ? 'app-' + tab.app : tab.type;
       const id = 'tab-' + idSuffix.replace(/[^A-Za-z0-9_-]/g, '-');
       const children = [];
       if (tab.type === 'app') {
@@ -521,11 +539,11 @@
         role: 'tab',
         id: id,
         'aria-selected': selected ? 'true' : 'false',
-        'aria-controls': 'tab-panel',
+        'aria-controls': tab.type === 'archive' ? 'archive-panel' : 'tab-panel',
         tabindex: selected ? '0' : '-1'
       }, children);
       button.addEventListener('click', function () {
-        selectTab(tab.type === 'app' ? { type: 'app', app: tab.app } : { type: 'overview' });
+        selectTab(tab.type === 'app' ? { type: 'app', app: tab.app } : { type: tab.type });
       });
       return button;
     });
@@ -589,12 +607,22 @@
       }
     }
     renderTabs(apps, active);
-    if (active.type === 'app' && app) {
-      replace('tab-panel', renderAppTab(safeData, app));
-    } else if (active.type === 'app') {
-      replace('tab-panel', [h('p', { class: 'empty-note', text: 'Loading ' + active.app + '…' })]);
+    const tabPanel = document.getElementById('tab-panel');
+    const archivePanel = document.getElementById('archive-panel');
+    if (active.type === 'archive') {
+      if (tabPanel) tabPanel.hidden = true;
+      if (archivePanel) archivePanel.hidden = false;
+      ensureArchiveLoaded();
     } else {
-      replace('tab-panel', renderOverviewTab(safeData, apps));
+      if (archivePanel) archivePanel.hidden = true;
+      if (tabPanel) tabPanel.hidden = false;
+      if (active.type === 'app' && app) {
+        replace('tab-panel', renderAppTab(safeData, app));
+      } else if (active.type === 'app') {
+        replace('tab-panel', [h('p', { class: 'empty-note', text: 'Loading ' + active.app + '…' })]);
+      } else {
+        replace('tab-panel', renderOverviewTab(safeData, apps));
+      }
     }
     replace('errors', renderErrors(safeData));
     replace('footer', renderFooter(safeData));
@@ -787,6 +815,466 @@
     }
   }
 
+  function archiveEl(id) {
+    return document.getElementById(id);
+  }
+
+  function canonicalArchiveOptions(options) {
+    const teams = (options.teams || []).map(function (t) { return String(t).trim().toUpperCase(); }).filter(Boolean).sort();
+    const projects = (options.projects || []).map(function (p) { return String(p).trim(); }).filter(Boolean).sort();
+    const states = (options.states || []).slice().sort();
+    return JSON.stringify({
+      teams: teams,
+      projects: projects,
+      states: states,
+      threshold: options.all ? null : options.threshold,
+      keep: options.all ? null : options.keep,
+      all: !!options.all
+    });
+  }
+
+  function readArchiveForm() {
+    const teamsRaw = archiveEl('archive-teams') ? archiveEl('archive-teams').value : '';
+    const projectsRaw = archiveEl('archive-projects') ? archiveEl('archive-projects').value : '';
+    const teams = teamsRaw.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    const projects = projectsRaw.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    const states = [];
+    if (archiveEl('archive-state-completed') && archiveEl('archive-state-completed').checked) states.push('completed');
+    if (archiveEl('archive-state-canceled') && archiveEl('archive-state-canceled').checked) states.push('canceled');
+    if (archiveEl('archive-state-duplicate') && archiveEl('archive-state-duplicate').checked) states.push('duplicate');
+    const thresholdRaw = archiveEl('archive-threshold') ? archiveEl('archive-threshold').value.trim() : '';
+    const keepRaw = archiveEl('archive-keep') ? archiveEl('archive-keep').value.trim() : '';
+    const threshold = thresholdRaw === '' ? 50 : Number(thresholdRaw);
+    const keep = keepRaw === '' ? 5 : Number(keepRaw);
+    const all = !!(archiveEl('archive-all') && archiveEl('archive-all').checked);
+    if (states.length === 0) return { error: 'Select at least one closed state (Done, Canceled, or Duplicate).' };
+    if (!Number.isInteger(threshold) || threshold < 0) {
+      return { error: 'Crowded-board threshold must be a non-negative integer.' };
+    }
+    if (!Number.isInteger(keep) || keep < 0) {
+      return { error: 'Keep most recent must be a non-negative integer.' };
+    }
+    return { options: { teams: teams, projects: projects, states: states, threshold: threshold, keep: keep, all: all } };
+  }
+
+  function archiveOptionsSummary(options) {
+    const parts = [];
+    parts.push(options.teams && options.teams.length
+      ? 'teams ' + options.teams.join(', ').toUpperCase()
+      : 'all teams');
+    if (options.projects && options.projects.length) parts.push('projects ' + options.projects.join(', '));
+    parts.push('states ' + (options.states || []).join(', '));
+    parts.push(options.all
+      ? 'archive all in scope'
+      : 'threshold ' + options.threshold + ', keep ' + options.keep);
+    return parts.join(' · ');
+  }
+
+  function showArchiveError(message) {
+    const box = archiveEl('archive-form-error');
+    if (!box) return;
+    if (!message) {
+      box.hidden = true;
+      box.textContent = '';
+      return;
+    }
+    box.hidden = false;
+    box.textContent = message;
+  }
+
+  function setArchiveStatus(text, tone) {
+    const el = archiveEl('archive-api-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'pill' + (tone ? ' pill-' + tone : '');
+  }
+
+  function clearArchivePoll() {
+    if (state.archive.pollTimer) {
+      clearTimeout(state.archive.pollTimer);
+      state.archive.pollTimer = null;
+    }
+  }
+
+  function updateArchiveFormState() {
+    const form = readArchiveForm();
+    const dryBtn = archiveEl('archive-dry-run');
+    const runBtn = archiveEl('archive-run');
+    const cancelBtn = archiveEl('archive-cancel');
+    const hint = archiveEl('archive-hint');
+    const archive = state.archive;
+    const valid = !form.error;
+    const optionsKey = valid ? canonicalArchiveOptions(form.options) : null;
+    const preview = archive.lastPreview;
+    const previewMatches = !!(valid && preview && preview.optionsKey === optionsKey);
+    const previewCount = previewMatches ? preview.count : null;
+    const canRun = archive.actionsEnabled && !archive.running && valid && previewMatches && previewCount > 0;
+    if (dryBtn) dryBtn.disabled = !archive.actionsEnabled || archive.running || !valid;
+    if (runBtn) {
+      runBtn.disabled = !canRun;
+      if (!archive.actionsEnabled) runBtn.title = 'Actions are disabled unless the dashboard binds to localhost';
+      else if (archive.running) runBtn.title = 'A run is already in progress';
+      else if (!valid) runBtn.title = form.error || 'Fix the form options first';
+      else if (!previewMatches) runBtn.title = 'Run a dry run preview for the current options first';
+      else if (previewCount === 0) runBtn.title = 'Dry run found nothing to archive';
+      else runBtn.title = '';
+    }
+    if (cancelBtn) cancelBtn.hidden = !archive.running;
+    if (hint) {
+      let text = '';
+      if (!archive.actionsEnabled) text = 'Actions are disabled because the dashboard is not bound to localhost.';
+      else if (archive.running) text = 'A run is in progress — output updates below.';
+      else if (!valid) text = form.error;
+      else if (previewMatches && previewCount === 0) text = 'Dry run found nothing to archive for these options.';
+      else if (!previewMatches) text = 'Run a Dry run preview for these options to enable Archive.';
+      else text = 'Preview selected ' + previewCount + ' ticket(s). Click Archive… and confirm to proceed.';
+      hint.textContent = text;
+    }
+    if (!previewMatches && archive.confirmOpen) {
+      archive.confirmOpen = false;
+    }
+    if (!archive.confirmOpen) {
+      const confirmBox = archiveEl('archive-confirm');
+      if (confirmBox) confirmBox.hidden = true;
+    }
+    return {
+      valid: valid,
+      options: form.options,
+      optionsKey: optionsKey,
+      previewMatches: previewMatches,
+      previewCount: previewCount
+    };
+  }
+
+  function openArchiveConfirm() {
+    const form = readArchiveForm();
+    if (form.error) {
+      showArchiveError(form.error);
+      return;
+    }
+    const info = updateArchiveFormState();
+    if (!info.previewMatches || !info.previewCount) return;
+    const archive = state.archive;
+    archive.confirmOpen = true;
+    const box = archiveEl('archive-confirm');
+    const text = archiveEl('archive-confirm-text');
+    if (text) {
+      const options = form.options;
+      const wholeWorkspace = options.all && !options.teams.length && !options.projects.length;
+      text.textContent = 'Dry run preview selected ' + info.previewCount + ' closed ticket(s). ' +
+        'This will archive them (' + archiveOptionsSummary(options) + ').' +
+        (wholeWorkspace ? ' WARNING: archive all in scope is enabled for the whole workspace.' : '');
+    }
+    if (box) box.hidden = false;
+    const yes = archiveEl('archive-confirm-yes');
+    if (yes) yes.focus();
+  }
+
+  function postArchiveAction(path, payload) {
+    return fetch(path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Runner-Dashboard-Action': '1'
+      },
+      body: JSON.stringify(payload || {})
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+        return data;
+      });
+    });
+  }
+
+  function submitArchiveRun(dryRun, confirm) {
+    const form = readArchiveForm();
+    if (form.error) {
+      showArchiveError(form.error);
+      return;
+    }
+    const options = form.options;
+    const payload = {
+      teams: options.teams,
+      projects: options.projects,
+      states: options.states,
+      threshold: options.threshold,
+      keep: options.keep,
+      all: options.all,
+      dry_run: dryRun === true,
+      confirm: confirm === true
+    };
+    showArchiveError('');
+    state.archive.confirmOpen = false;
+    const confirmBox = archiveEl('archive-confirm');
+    if (confirmBox) confirmBox.hidden = true;
+    setArchiveStatus('Starting…', 'busy');
+    postArchiveAction('/api/actions/archive/runs', payload)
+      .then(function (run) {
+        state.archive.running = true;
+        state.archive.currentRunId = run.id;
+        state.archive.displayedRun = run;
+        displayArchiveRun(run);
+        renderArchiveHistory();
+        updateArchiveFormState();
+        pollActiveArchiveRun(run.id);
+        fetchArchiveSummary(false);
+      })
+      .catch(function (err) {
+        state.archive.running = false;
+        setArchiveStatus('Error', 'critical');
+        showArchiveError('Could not start run: ' + (err && err.message ? err.message : String(err)));
+        updateArchiveFormState();
+      });
+  }
+
+  function onArchiveRunFinished(run) {
+    if (run.mode === 'dry-run' && run.status === 'succeeded') {
+      const match = (run.output || '').match(/Done\. Archived:\s*(\d+)/);
+      let count = match ? Number(match[1]) : 0;
+      if (/Nothing to archive\./.test(run.output || '')) count = 0;
+      state.archive.lastPreview = {
+        optionsKey: canonicalArchiveOptions(run.options || {}),
+        count: count,
+        runId: run.id
+      };
+      showArchiveError('');
+    } else {
+      state.archive.lastPreview = null;
+    }
+    updateArchiveFormState();
+  }
+
+  function displayArchiveRun(run) {
+    const section = archiveEl('archive-run-state');
+    if (!section) return;
+    section.hidden = false;
+    const title = archiveEl('archive-run-title');
+    if (title) {
+      title.textContent = 'Run #' + run.id + ' · ' +
+        (run.mode === 'dry-run' ? 'Dry run preview' : 'Archive');
+    }
+    const meta = archiveEl('archive-run-meta');
+    if (meta) {
+      meta.replaceChildren();
+      const parts = [];
+      if (run.started_at) parts.push('started ' + relativeTime(run.started_at));
+      if (run.options) parts.push(archiveOptionsSummary(run.options));
+      meta.appendChild(h('span', { text: parts.join(' · ') }));
+      if (run.command) meta.appendChild(h('div', { class: 'log-event', text: run.command }));
+    }
+    const statusEl = archiveEl('archive-run-status');
+    if (statusEl) {
+      const labels = { running: 'Running…', succeeded: 'Succeeded', failed: 'Failed', canceled: 'Canceled' };
+      const tones = { running: 'busy', succeeded: 'ok', failed: 'critical', canceled: 'warning' };
+      statusEl.textContent = labels[run.status] || run.status;
+      statusEl.className = 'pill' + (tones[run.status] ? ' pill-' + tones[run.status] : '');
+    }
+    const output = archiveEl('archive-output');
+    const follow = archiveEl('archive-follow');
+    if (output) {
+      const previousScroll = output.scrollTop;
+      const following = follow ? follow.checked : true;
+      output.textContent = run.output || '';
+      if (following) output.scrollTop = output.scrollHeight;
+      else output.scrollTop = previousScroll;
+    }
+    const footer = archiveEl('archive-run-footer');
+    if (footer) {
+      footer.replaceChildren();
+      const bits = [];
+      if (run.exit_code !== null && run.exit_code !== undefined) bits.push('Exit code: ' + run.exit_code);
+      if (run.started_at && run.finished_at) {
+        const seconds = Math.max(0, Math.round((new Date(run.finished_at) - new Date(run.started_at)) / 1000));
+        bits.push('Duration: ' + formatDuration(seconds));
+      }
+      bits.push('Size: ' + formatBytes(run.bytes || 0));
+      if (run.truncated) bits.push('Showing last ' + formatBytes(256 * 1024) + ' only');
+      if (run.canceled) bits.push('Canceled');
+      if (run.timed_out) bits.push('Timed out');
+      if (run.finished_at) bits.push('Finished ' + relativeTime(run.finished_at));
+      if (run.error) bits.push('Error: ' + run.error);
+      bits.forEach(function (text) { footer.appendChild(h('span', { text: text })); });
+    }
+  }
+
+  function renderArchiveHistory() {
+    const section = archiveEl('archive-history-section');
+    const list = archiveEl('archive-history');
+    if (!list) return;
+    list.replaceChildren();
+    const runs = state.archive.runs || [];
+    if (section) section.hidden = runs.length === 0;
+    runs.forEach(function (run) {
+      const button = h('button', { type: 'button', class: 'small-btn' }, 'View');
+      button.addEventListener('click', function () { viewArchiveRun(run.id); });
+      list.appendChild(h('li', null,
+        h('span', { class: 'job-name', text: '#' + run.id + ' ' + (run.mode === 'dry-run' ? 'dry-run' : 'archive') }),
+        h('span', { class: 'job-meta', text: run.status }),
+        h('span', { class: 'job-meta', text: run.started_at ? relativeTime(run.started_at) : '' }),
+        button
+      ));
+    });
+  }
+
+  function pollActiveArchiveRun(id) {
+    clearArchivePoll();
+    const tick = function () {
+      state.archive.pollTimer = null;
+      if (state.archive.currentRunId !== id) return;
+      fetch('/api/actions/archive/runs/' + encodeURIComponent(id), { cache: 'no-store' })
+        .then(function (response) {
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return response.json();
+        })
+        .then(function (run) {
+          if (run.status === 'running') {
+            state.archive.running = true;
+            state.archive.currentRunId = id;
+            if (state.archive.displayedRun && state.archive.displayedRun.id === id) {
+              state.archive.displayedRun = run;
+              displayArchiveRun(run);
+            }
+            updateArchiveFormState();
+            state.archive.pollTimer = setTimeout(tick, 1000);
+          } else {
+            state.archive.running = false;
+            state.archive.currentRunId = null;
+            if (state.archive.displayedRun && state.archive.displayedRun.id === id) {
+              state.archive.displayedRun = run;
+              displayArchiveRun(run);
+              onArchiveRunFinished(run);
+            } else {
+              updateArchiveFormState();
+            }
+            fetchArchiveSummary(false);
+          }
+        })
+        .catch(function () {
+          if (state.archive.currentRunId === id) {
+            state.archive.pollTimer = setTimeout(tick, 2000);
+          }
+        });
+    };
+    tick();
+  }
+
+  function viewArchiveRun(id) {
+    fetch('/api/actions/archive/runs/' + encodeURIComponent(id), { cache: 'no-store' })
+      .then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.json();
+      })
+      .then(function (run) {
+        state.archive.displayedRun = run;
+        displayArchiveRun(run);
+        updateArchiveFormState();
+        if (run.status === 'running') {
+          state.archive.currentRunId = run.id;
+          state.archive.running = true;
+          pollActiveArchiveRun(run.id);
+        }
+      })
+      .catch(function (err) {
+        showArchiveError('Could not load run: ' + (err && err.message ? err.message : String(err)));
+      });
+  }
+
+  function fetchArchiveSummary(autoView) {
+    const archive = state.archive;
+    if (archive.loading) return;
+    archive.loading = true;
+    fetch('/api/actions/archive', { cache: 'no-store' })
+      .then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        archive.loading = false;
+        archive.actionsEnabled = data.actions_enabled !== false;
+        archive.running = data.running === true;
+        archive.currentRunId = data.current_run_id || null;
+        archive.runs = data.runs || [];
+        if (!archive.actionsEnabled) setArchiveStatus('Actions disabled', 'warning');
+        else if (archive.running) setArchiveStatus('Running…', 'busy');
+        else setArchiveStatus('Ready', 'ok');
+        renderArchiveHistory();
+        updateArchiveFormState();
+        if (data.running && data.current_run_id) {
+          if (autoView && (!archive.displayedRun || archive.displayedRun.id !== data.current_run_id)) {
+            viewArchiveRun(data.current_run_id);
+          } else if (!archive.pollTimer) {
+            pollActiveArchiveRun(data.current_run_id);
+          }
+        } else if (autoView && archive.runs.length && !archive.displayedRun) {
+          viewArchiveRun(archive.runs[0].id);
+        }
+      })
+      .catch(function (err) {
+        archive.loading = false;
+        setArchiveStatus('Unavailable', 'critical');
+        showArchiveError('Could not load archive status: ' + (err && err.message ? err.message : String(err)));
+      });
+  }
+
+  function ensureArchiveLoaded() {
+    if (!state.archive.loaded) {
+      state.archive.loaded = true;
+      fetchArchiveSummary(true);
+    }
+  }
+
+  function initArchivePanel() {
+    const form = archiveEl('archive-form');
+    if (form) {
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        submitArchiveRun(true, false);
+      });
+      form.addEventListener('input', function () { updateArchiveFormState(); });
+      form.addEventListener('change', function () { updateArchiveFormState(); });
+    }
+    const runBtn = archiveEl('archive-run');
+    if (runBtn) runBtn.addEventListener('click', function () { openArchiveConfirm(); });
+    const cancelBtn = archiveEl('archive-cancel');
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', function () {
+        const id = state.archive.currentRunId;
+        if (!id) return;
+        postArchiveAction('/api/actions/archive/runs/' + encodeURIComponent(id) + '/cancel', {})
+          .catch(function (err) {
+            showArchiveError('Could not cancel run: ' + (err && err.message ? err.message : String(err)));
+          });
+      });
+    }
+    const confirmYes = archiveEl('archive-confirm-yes');
+    if (confirmYes) {
+      confirmYes.addEventListener('click', function () {
+        const box = archiveEl('archive-confirm');
+        if (box) box.hidden = true;
+        state.archive.confirmOpen = false;
+        submitArchiveRun(false, true);
+      });
+    }
+    const confirmNo = archiveEl('archive-confirm-no');
+    if (confirmNo) {
+      confirmNo.addEventListener('click', function () {
+        const box = archiveEl('archive-confirm');
+        if (box) box.hidden = true;
+        state.archive.confirmOpen = false;
+      });
+    }
+    const follow = archiveEl('archive-follow');
+    if (follow) {
+      follow.addEventListener('change', function () {
+        if (follow.checked) {
+          const output = archiveEl('archive-output');
+          if (output) output.scrollTop = output.scrollHeight;
+        }
+      });
+    }
+    updateArchiveFormState();
+  }
+
   function setRefreshStatus(text, tone) {
     const el = document.getElementById('refresh-status');
     if (!el) return;
@@ -875,6 +1363,7 @@
     document.addEventListener('keydown', function (event) {
       if (event.key === 'Escape' && state.logViewer) closeJobLog();
     });
+    initArchivePanel();
     const skipLink = document.querySelector('.skip-link');
     if (skipLink) {
       skipLink.addEventListener('click', function (event) {

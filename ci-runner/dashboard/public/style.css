@@ -321,6 +321,68 @@ main {
 .check { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
 button.small-btn { padding: 2px 8px; font-size: 12px; border-radius: 6px; }
 
+.tab-panel[hidden], .archive-panel[hidden], .archive-history[hidden], .archive-run-state[hidden],
+.confirm-box[hidden], .form-error[hidden] { display: none; }
+
+.archive-panel { display: flex; flex-direction: column; gap: 16px; }
+.archive-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.archive-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.archive-intro { display: flex; flex-direction: column; gap: 6px; max-width: 760px; }
+.archive-intro p { margin: 0; }
+.archive-form { display: flex; flex-direction: column; gap: 12px; }
+.archive-fieldset {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  padding: 10px 12px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.archive-fieldset legend { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); padding: 0 4px; }
+.field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.field input[type="text"], .field input[type="number"] {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+.field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.check-row { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.field-hint { color: var(--muted); font-size: 12px; }
+.archive-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.button-danger { border-color: var(--crit); color: var(--crit); }
+.button-danger:hover { background: var(--crit-bg); border-color: var(--crit); }
+.button-danger:disabled, button:disabled { opacity: 0.5; cursor: not-allowed; }
+.form-error { color: var(--crit); background: var(--crit-bg); border: 1px solid var(--crit); border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+.confirm-box {
+  border: 1px solid var(--crit);
+  background: var(--crit-bg);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.confirm-box h3 { color: var(--crit); }
+.confirm-box p { margin: 0; }
+.archive-run-state { display: flex; flex-direction: column; gap: 10px; }
+.archive-history { display: flex; flex-direction: column; gap: 6px; }
+.archive-history ul { margin: 0; }
+
 .app-card {
   background: var(--surface);
   border: 1px solid var(--border);

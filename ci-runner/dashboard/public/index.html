@@ -11,7 +11,7 @@
   <header class="topbar">
     <div class="brand">
       <h1>CI runner dashboard</h1>
-      <p class="subtitle">Self-hosted Actions runners &middot; read-only</p>
+      <p class="subtitle">Self-hosted Actions runners &middot; local ops</p>
     </div>
     <div class="controls">
       <span id="refresh-status" class="pill" role="status" aria-live="polite">Loading&hellip;</span>
@@ -42,6 +42,103 @@
       <div id="log-footer" class="log-footer"></div>
     </section>
     <div id="tab-panel" class="tab-panel" role="tabpanel" tabindex="0"></div>
+    <section id="archive-panel" class="archive-panel" role="tabpanel" aria-labelledby="tab-archive" hidden>
+      <div class="archive-card">
+        <div class="archive-head">
+          <div class="archive-intro">
+            <h2>Linear ticket archiver</h2>
+            <p class="empty-note">
+              Runs <code>script/archive_done_linear_tickets.rb</code> to archive closed tickets
+              (Done / Canceled / Duplicate) and reclaim the shared Linear workspace cap. Active
+              tickets can never be archived. Run a <strong>dry run preview</strong> first, then
+              confirm before archiving.
+            </p>
+          </div>
+          <span id="archive-api-status" class="pill">Loading&hellip;</span>
+        </div>
+
+        <form id="archive-form" class="archive-form" autocomplete="off">
+          <fieldset class="archive-fieldset">
+            <legend>Scope</legend>
+            <label class="field">
+              <span>Team key(s)</span>
+              <input id="archive-teams" name="teams" type="text" placeholder="e.g. VEN, WHA">
+            </label>
+            <span class="field-hint">Optional, comma-separated team keys. Leave empty to scan all teams.</span>
+            <label class="field">
+              <span>Project name(s) or ID(s)</span>
+              <input id="archive-projects" name="projects" type="text" placeholder="e.g. Live Transcription">
+            </label>
+            <span class="field-hint">Optional, comma-separated project names or UUIDs.</span>
+          </fieldset>
+
+          <fieldset class="archive-fieldset">
+            <legend>Closed states</legend>
+            <div class="check-row">
+              <label class="check"><input id="archive-state-completed" type="checkbox" checked> Done</label>
+              <label class="check"><input id="archive-state-canceled" type="checkbox"> Canceled</label>
+              <label class="check"><input id="archive-state-duplicate" type="checkbox"> Duplicate</label>
+            </div>
+            <span class="field-hint">Only closed states are eligible — open work is rejected by the script.</span>
+          </fieldset>
+
+          <fieldset class="archive-fieldset">
+            <legend>Selection</legend>
+            <div class="field-row">
+              <label class="field">
+                <span>Crowded-board threshold</span>
+                <input id="archive-threshold" name="threshold" type="number" min="0" step="1" value="50">
+              </label>
+              <label class="field">
+                <span>Keep most recent per team</span>
+                <input id="archive-keep" name="keep" type="number" min="0" step="1" value="5">
+              </label>
+            </div>
+            <label class="check">
+              <input id="archive-all" type="checkbox">
+              Archive all in scope (ignore threshold and keep)
+            </label>
+          </fieldset>
+
+          <div class="archive-actions">
+            <button id="archive-dry-run" type="submit">Dry run (preview)</button>
+            <button id="archive-run" type="button" class="button-danger" disabled>Archive&hellip;</button>
+            <button id="archive-cancel" type="button" hidden>Cancel run</button>
+            <span id="archive-hint" class="field-hint" role="status" aria-live="polite"></span>
+          </div>
+          <div id="archive-form-error" class="form-error" role="alert" hidden></div>
+
+          <div id="archive-confirm" class="confirm-box" role="alertdialog" aria-labelledby="archive-confirm-title" hidden>
+            <h3 id="archive-confirm-title">Confirm archive</h3>
+            <p id="archive-confirm-text"></p>
+            <div class="controls">
+              <button id="archive-confirm-yes" type="button" class="button-danger">Confirm and archive</button>
+              <button id="archive-confirm-no" type="button">Cancel</button>
+            </div>
+          </div>
+        </form>
+
+        <div id="archive-run-state" class="archive-run-state" hidden>
+          <div class="log-head">
+            <div class="log-title">
+              <h3 id="archive-run-title">Run</h3>
+              <div id="archive-run-meta" class="job-meta"></div>
+            </div>
+            <div class="controls">
+              <span id="archive-run-status" class="pill">Idle</span>
+              <label class="check"><input id="archive-follow" type="checkbox" checked> Follow output</label>
+            </div>
+          </div>
+          <pre id="archive-output" class="log-output" tabindex="0"></pre>
+          <div id="archive-run-footer" class="log-footer"></div>
+        </div>
+
+        <div id="archive-history-section" class="archive-history" hidden>
+          <h3>Recent runs</h3>
+          <ul id="archive-history" class="jobs-list"></ul>
+        </div>
+      </div>
+    </section>
     <section id="errors" class="section" aria-label="Data source errors"></section>
     <footer class="footer" id="footer"></footer>
   </main>

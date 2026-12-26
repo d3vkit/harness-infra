@@ -56,6 +56,13 @@ jobs, and resource usage. Read its alert banner first:
   every 2s, optional follow-tail) and falls back to the GitHub Actions job log after it
   completes; output is capped to the last 256 KiB. Some steps buffer their own stdout, so
   their output may appear later or at completion.
+- **Archive tab** — runs the shared Linear archiver (`script/archive_done_linear_tickets.rb`)
+  from the UI with scope/state/threshold filters. Always click **Dry run (preview)** first;
+  **Archive…** becomes enabled only for a matching successful preview and asks for an inline
+  confirmation before archiving. Write actions are available only when the dashboard binds
+  to localhost; `LINEAR_API_KEY` comes from the environment or the login shell (`SHELL` must
+  be set for LaunchAgent use). Output is capped to the last 256 KiB and recent runs stay in
+  memory for the life of the server.
 - Use `bin/runner-dashboard --once` for a JSON snapshot in scripts or while debugging.
 
 A runner that has gone **silently offline** — up in `docker ps` (and maybe still "online" on

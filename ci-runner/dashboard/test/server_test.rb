@@ -32,7 +32,48 @@ class FakeCollector
   end
 end
 
+class FakeActions
+  attr_accessor :start_result, :cancel_result
+  attr_reader :started_payloads, :cancelled_ids, :details
+
+  def initialize
+    @started_payloads = []
+    @cancelled_ids = []
+    @details = {}
+    @start_result = {
+      'id' => 1, 'mode' => 'dry-run', 'status' => 'running', 'options' => {},
+      'started_at' => '2026-12-26T12:00:00Z', 'finished_at' => nil,
+      'exit_code' => nil, 'canceled' => false, 'timed_out' => false,
+      'error' => nil, 'output' => '', 'bytes' => 0, 'truncated' => false
+    }
+    @cancel_result = { ok: true, run: { 'id' => 1, 'status' => 'canceled' } }
+  end
+
+  def summary
+    { 'script' => 'script/archive_done_linear_tickets.rb', 'running' => false, 'current_run_id' => nil, 'runs' => [] }
+  end
+
+  def start(payload)
+    @started_payloads << payload
+    @start_result
+  end
+
+  def run_detail(id)
+    @details[id.to_s]
+  end
+
+  def cancel(id)
+    @cancelled_ids << id.to_s
+    @cancel_result
+  end
+end
+
 class ServerTest < Minitest::Test
+  ACTION_HEADERS = {
+    'Content-Type' => 'application/json',
+    'X-Runner-Dashboard-Action' => '1'
+  }.freeze
+
   def setup
     @snapshot = {
       'generated_at' => '2026-12-26T11:00:00Z',
@@ -43,8 +84,10 @@ class ServerTest < Minitest::Test
       'unknown_pairs' => []
     }
     @collector = FakeCollector.new(@snapshot)
+    @actions = FakeActions.new
     @server = RunnerDashboard::DashboardServer.new(
       collector: @collector,
+      actions: @actions,
       port: 0,
       interval: 60,
       logger: nil
@@ -56,12 +99,14 @@ class ServerTest < Minitest::Test
     @server.stop if @server
   end
 
-  def request(method_klass, path)
+  def request(method_klass, path, headers: {}, body: nil)
     uri = URI("http://127.0.0.1:#{@server.port}#{path}")
     http = Net::HTTP.new(uri.host, uri.port)
     http.open_timeout = 5
     http.read_timeout = 5
     req = method_klass.new(uri.request_uri)
+    headers.each { |key, value| req[key] = value }
+    req.body = body if body
     res = http.request(req)
     {
       status: res.code.to_i,
@@ -154,6 +199,76 @@ class ServerTest < Minitest::Test
     assert_equal 404, get('/api/jobs/kyra/not-a-number/log')[:status]
     assert_equal 404, get('/api/jobs/kyra/123/other')[:status]
     assert_equal 404, get('/api/jobs/../123/log')[:status]
+  end
+
+  def test_serves_archive_action_summary
+    res = get('/api/actions/archive')
+    assert_equal 200, res[:status]
+    data = JSON.parse(res[:body])
+    assert_equal true, data['actions_enabled']
+    assert_equal 'script/archive_done_linear_tickets.rb', data['script']
+    assert_equal false, data['running']
+  end
+
+  def test_archive_run_post_requires_action_headers_and_json
+    post = Net::HTTP::Post
+    res = request(post, '/api/actions/archive/runs', headers: { 'Content-Type' => 'application/json' }, body: '{}')
+    assert_equal 403, res[:status]
+
+    res = request(post, '/api/actions/archive/runs',
+                  headers: { 'Content-Type' => 'text/plain', 'X-Runner-Dashboard-Action' => '1' }, body: '{}')
+    assert_equal 415, res[:status]
+
+    res = request(post, '/api/actions/archive/runs', headers: ACTION_HEADERS, body: '{bad json')
+    assert_equal 400, res[:status]
+
+    res = request(post, '/api/actions/archive/runs', headers: ACTION_HEADERS, body: JSON.generate('dry_run' => true))
+    assert_equal 200, res[:status]
+    assert_equal 'running', JSON.parse(res[:body])['status']
+    assert_equal 1, @actions.started_payloads.length
+    assert_equal true, @actions.started_payloads.first['dry_run']
+  end
+
+  def test_archive_run_validation_errors_pass_through
+    @actions.start_result = { ok: false, error: 'confirm=true is required', status: 400 }
+    res = request(Net::HTTP::Post, '/api/actions/archive/runs', headers: ACTION_HEADERS,
+                  body: JSON.generate('dry_run' => false, 'confirm' => false))
+    assert_equal 400, res[:status]
+    assert_includes JSON.parse(res[:body])['error'], 'confirm=true'
+  end
+
+  def test_archive_run_detail_and_404
+    @actions.details['5'] = { 'id' => 5, 'status' => 'succeeded', 'output' => 'ok' }
+    res = get('/api/actions/archive/runs/5')
+    assert_equal 200, res[:status]
+    assert_equal 'succeeded', JSON.parse(res[:body])['status']
+    assert_equal 404, get('/api/actions/archive/runs/999')[:status]
+  end
+
+  def test_archive_cancel_requires_post_and_headers
+    res = get('/api/actions/archive/runs/5/cancel')
+    assert_equal 405, res[:status]
+
+    res = request(Net::HTTP::Post, '/api/actions/archive/runs/5/cancel', headers: { 'Content-Type' => 'application/json' }, body: '{}')
+    assert_equal 403, res[:status]
+
+    res = request(Net::HTTP::Post, '/api/actions/archive/runs/5/cancel', headers: ACTION_HEADERS, body: '{}')
+    assert_equal 200, res[:status]
+    assert_equal ['5'], @actions.cancelled_ids
+  end
+
+  def test_archive_actions_reject_cross_origin
+    headers = ACTION_HEADERS.merge('Origin' => 'https://evil.example')
+    res = request(Net::HTTP::Post, '/api/actions/archive/runs', headers: headers, body: '{}')
+    assert_equal 403, res[:status]
+    assert_equal 0, @actions.started_payloads.length
+  end
+
+  def test_non_loopback_host_disables_actions
+    server = RunnerDashboard::DashboardServer.new(
+      collector: @collector, actions: @actions, host: '0.0.0.0', port: 0, logger: nil
+    )
+    assert_equal false, server.send(:loopback_host?)
   end
 
   def test_cli_parse_options_defaults_and_overrides
