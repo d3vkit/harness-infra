@@ -188,6 +188,88 @@ main {
   align-items: start;
 }
 
+.tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  white-space: nowrap;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+.tab:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.tab-active {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.tab-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.tab-dot-ok { background: var(--ok); }
+.tab-dot-warning { background: var(--warn); }
+.tab-dot-critical { background: var(--crit); }
+
+.tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.overview-apps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.app-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.app-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  text-decoration: none;
+}
+.app-tile:hover { border-color: var(--accent); }
+.app-tile-critical { border-color: var(--crit); }
+.app-tile-warning { border-color: var(--warn); }
+.app-tile-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.app-tile-name { font-weight: 700; font-size: 15px; }
+.app-tile-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; color: var(--muted); font-size: 12px; }
+.app-tile-stats { color: var(--muted); font-size: 12px; }
+
+.app-panel { display: flex; flex-direction: column; gap: 12px; }
+
 .app-card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -274,5 +356,6 @@ summary { cursor: pointer; color: var(--muted); font-size: 12px; }
   .topbar { padding: 12px; }
   main { padding: 12px 12px 32px; }
   .app-grid { grid-template-columns: 1fr; }
+  .app-tiles { grid-template-columns: 1fr; }
   .app-card { padding: 10px; }
 }

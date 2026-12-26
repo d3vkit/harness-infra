@@ -160,9 +160,11 @@ bin/runner-dashboard --once           # one JSON snapshot to stdout, then exit
 
 It is **read-only** (GET/HEAD only; no buttons that change runners — recovery
 commands are shown to copy), binds `127.0.0.1` by default, and never puts PATs or
-secrets in the page or JSON. The UI auto-refreshes every 5s from `/api/status`;
-the background poller refreshes the snapshot every `--interval` seconds and keeps
-the previous snapshot (marked stale) if collection fails.
+secrets in the page or JSON. The UI has an **Overview** tab (summary, alerts, and
+app status tiles) plus **one tab per app**, deep-linkable via `#/app/<app>`; it
+auto-refreshes every 5s from `/api/status`; the background poller refreshes the
+snapshot every `--interval` seconds and keeps the previous snapshot (marked stale)
+if collection fails.
 
 Data sources and requirements:
 
