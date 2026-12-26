@@ -669,7 +669,7 @@
     button.addEventListener('click', function (event) {
       event.preventDefault();
       event.stopPropagation();
-      openJobLog(appName, job);
+      openJobLog(appName, job, button);
     });
     return button;
   }
@@ -688,12 +688,44 @@
     }
   }
 
+  function trapLogModalFocus(event) {
+    const section = logEl('log-viewer');
+    if (!section) return;
+    const focusables = Array.prototype.slice.call(
+      section.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+    ).filter(function (el) {
+      return !el.disabled && !el.hidden && !el.closest('[hidden]');
+    });
+    if (focusables.length === 0) {
+      event.preventDefault();
+      section.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!section.contains(document.activeElement)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   function closeJobLog() {
     const viewer = state.logViewer;
     if (viewer) clearLogTimer(viewer);
     state.logViewer = null;
     const section = logEl('log-viewer');
     if (section) section.hidden = true;
+    const backdrop = logEl('log-backdrop');
+    if (backdrop) backdrop.hidden = true;
+    document.body.classList.remove('modal-open');
     const output = logEl('log-output');
     if (output) output.textContent = '';
     const errorBox = logEl('log-error');
@@ -704,15 +736,33 @@
     const footer = logEl('log-footer');
     if (footer) footer.replaceChildren();
     setLogStatus('Idle', '');
+    if (viewer && viewer.returnFocus && typeof viewer.returnFocus.focus === 'function') {
+      try {
+        viewer.returnFocus.focus({ preventScroll: true });
+      } catch (err) {
+        viewer.returnFocus.focus();
+      }
+    }
   }
 
-  function openJobLog(appName, job) {
+  function openJobLog(appName, job, trigger) {
     closeJobLog();
-    const viewer = { app: appName, job: job, data: null, timer: null, seq: 0, loading: false };
+    const viewer = {
+      app: appName,
+      job: job,
+      data: null,
+      timer: null,
+      seq: 0,
+      loading: false,
+      returnFocus: trigger || document.activeElement
+    };
     state.logViewer = viewer;
     const section = logEl('log-viewer');
     if (!section) return;
+    const backdrop = logEl('log-backdrop');
+    if (backdrop) backdrop.hidden = false;
     section.hidden = false;
+    document.body.classList.add('modal-open');
     const title = logEl('log-title');
     if (title) title.textContent = 'Logs: ' + job.name;
     const meta = logEl('log-meta');
@@ -745,11 +795,11 @@
     const footer = logEl('log-footer');
     if (footer) footer.replaceChildren();
     setLogStatus('Loading…', '');
-    if (section.scrollIntoView) {
+    if (section.focus) {
       try {
-        section.scrollIntoView({ block: 'nearest' });
+        section.focus({ preventScroll: true });
       } catch (err) {
-        // Older browsers without options support still get the inline panel.
+        section.focus();
       }
     }
     fetchJobLog(viewer);
@@ -1372,6 +1422,10 @@
     if (logClose) {
       logClose.addEventListener('click', function () { closeJobLog(); });
     }
+    const logBackdrop = document.getElementById('log-backdrop');
+    if (logBackdrop) {
+      logBackdrop.addEventListener('click', function () { closeJobLog(); });
+    }
     const logRefresh = document.getElementById('log-refresh');
     if (logRefresh) {
       logRefresh.addEventListener('click', function () {
@@ -1388,7 +1442,13 @@
       });
     }
     document.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape' && state.logViewer) closeJobLog();
+      if (!state.logViewer) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeJobLog();
+      } else if (event.key === 'Tab') {
+        trapLogModalFocus(event);
+      }
     });
     initArchivePanel();
     const skipLink = document.querySelector('.skip-link');

@@ -221,11 +221,12 @@ restarting/exited containers, GitHub-busy vs local-busy mismatches, queued jobs
 exceeding online idle runners, configured apps with no pairs, and data-source errors.
 
 **Job logs:** in an app tab, click **View logs** next to an active job (or a pair's
-current job) to open a log panel. The **Latest run** section also lists that run's
-jobs (skipped jobs omitted) with **View logs** buttons, so completed output can be
-read locally instead of opening GitHub. While the job is running the server reads the
+current job) to open a log lightbox modal (close with the × button, Escape, or by
+clicking the backdrop). The **Latest run** section also lists that run's jobs
+(skipped jobs omitted) with **View logs** buttons, so completed output can be read
+locally instead of opening GitHub. While the job is running the server reads the
 runner's masked web-console log pages from `/home/runner/_diag/pages` — live output
-such as setup and test steps — via `GET /api/jobs/<app>/<job_id>/log`; the panel
+such as setup and test steps — via `GET /api/jobs/<app>/<job_id>/log`; the modal
 auto-refreshes every 2s with optional follow-tail. After the job completes (or if
 the runner is gone) it falls back to the GitHub Actions job log via `gh api`. Output
 is capped to the last 256 KiB; GitHub links are kept for opening the job/run on
