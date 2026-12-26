@@ -143,6 +143,45 @@ unregistered, or jobs failing mid-run): reusing the same runner names triggers G
 The app's `ci.yml` jobs must target the app's labels, e.g.
 `runs-on: [self-hosted, linux, kyra]`.
 
+## Runner status dashboard
+
+`bin/runner-dashboard` starts a read-only local web dashboard covering **every**
+configured app and its runner pairs at once — Docker containers, dind health, the
+local runner lifecycle, GitHub registrations, active/queued self-hosted jobs, and
+live CPU/memory usage:
+
+```bash
+cd ci-runner
+bin/runner-dashboard                  # http://127.0.0.1:8787/ (Ctrl-C to stop)
+bin/runner-dashboard --port 9000      # different port
+bin/runner-dashboard --interval 30    # slower background poll (default 15s)
+bin/runner-dashboard --once           # one JSON snapshot to stdout, then exit
+```
+
+It is **read-only** (GET/HEAD only; no buttons that change runners — recovery
+commands are shown to copy), binds `127.0.0.1` by default, and never puts PATs or
+secrets in the page or JSON. The UI auto-refreshes every 5s from `/api/status`;
+the background poller refreshes the snapshot every `--interval` seconds and keeps
+the previous snapshot (marked stale) if collection fails.
+
+Data sources and requirements:
+
+- **Docker** (`docker inspect` / `docker stats` / a read-only `docker exec` into the
+  runner to read `/home/runner/_run.log` and check for `Runner.Worker`) — pair
+  discovery comes from the `com.docker.compose.project` label.
+- **GitHub** — prefers an authenticated `gh api` (it has the Actions read access
+  needed for runs/jobs); if `gh` is unavailable, the per-app `*.secret.env`
+  `GITHUB_PAT` is used as a fallback for the runner list only, and runs/jobs show
+  as unavailable with a visible error.
+- Apps without a `apps/<app>.secret.env` are shown as not configured (GitHub
+  checks skipped) rather than failing the poll.
+
+Alerts call out the states that matter operationally: a running container whose
+GitHub registration is offline or not registered, a local listener that is
+`disconnected`/retrying (the silent-dead state above), unhealthy/stopped dind,
+restarting/exited containers, GitHub-busy vs local-busy mismatches, queued jobs
+exceeding online idle runners, configured apps with no pairs, and data-source errors.
+
 ## Add an app
 
 1. `apps/<app>.env` — `REPO_OWNER`, `REPO_NAME`, `STACK` (rails|expo|godot),

@@ -61,9 +61,22 @@ jobs:
           set -euo pipefail
           bash -n ci-runner/entrypoint.sh
           bash -n ci-runner/bin/ci-runner
+          bash -n ci-runner/bin/runner-dashboard
           bash -n script/check_harness_contract.sh
           bash -n script/verify_harness_readers.sh
           bash -n script/check_ruby26_syntax.sh
+
+      - name: Runner dashboard checks
+        # Pure Ruby stdlib + minitest; the collector's command/clock seams are faked, so this
+        # needs no Docker daemon or GitHub network access.
+        run: |
+          set -euo pipefail
+          ruby -c ci-runner/dashboard/collector.rb
+          ruby -c ci-runner/dashboard/server.rb
+          ruby -c ci-runner/dashboard/test/collector_test.rb
+          ruby -c ci-runner/dashboard/test/server_test.rb
+          ruby ci-runner/dashboard/test/collector_test.rb
+          ruby ci-runner/dashboard/test/server_test.rb
 
       - name: Shellcheck
         # Pinned image rather than apt's shellcheck: the version is then identical to the one this
@@ -72,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.9.0 \
-            -S warning ci-runner/entrypoint.sh ci-runner/bin/ci-runner \
+            -S warning ci-runner/entrypoint.sh ci-runner/bin/ci-runner ci-runner/bin/runner-dashboard \
             script/check_harness_contract.sh script/verify_harness_readers.sh \
             script/check_ruby26_syntax.sh
 
