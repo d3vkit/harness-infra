@@ -16,6 +16,9 @@
 #   script/review-pr <owner/repo> <pr-number> # explicit repo
 #
 # Requirements (all local): gh (authenticated), claude (logged in), ruby.
+# REVIEW_MODEL overrides the default `opus` — e.g. REVIEW_MODEL=deepseek-v4-pro:0813
+# on the Ollama/DeepSeek agent stack. The `opus-adversarial-review` status is
+# identical regardless of model.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -47,6 +50,7 @@ if GITHUB_REPOSITORY="$repo" \
    PR_NUMBER="$pr" \
    GITHUB_TOKEN="$token" \
    REVIEW_BACKEND="claude-cli" \
+   REVIEW_MODEL="${REVIEW_MODEL:-opus}" \
    REVIEW_FORCE="1" \
      ruby "$engine"; then
   rc=0
