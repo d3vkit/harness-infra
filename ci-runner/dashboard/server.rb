@@ -1,9 +1,10 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Local, read-only web dashboard for the shared self-hosted CI runners.
-# Serves the UI from public/ and a JSON snapshot at /api/status. Polls Docker,
-# runner logs and GitHub in a background thread; binds 127.0.0.1 by default.
+# Local web dashboard for the shared self-hosted CI runners. Serves the UI from
+# public/, a read-only JSON snapshot at /api/status, live job logs, and local
+# maintenance actions (the Linear ticket archiver). Polls Docker, runner logs
+# and GitHub in a background thread; binds 127.0.0.1 by default.
 #
 # Ruby 2.6 syntax floor (see collector.rb).
 
@@ -12,6 +13,7 @@ require 'optparse'
 require 'socket'
 require 'time'
 require_relative 'collector'
+require_relative 'actions'
 
 module RunnerDashboard
   class DashboardServer
@@ -23,11 +25,14 @@ module RunnerDashboard
     }.freeze
     CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; " \
           "img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
+    HEADER_LIMIT = 32 * 1024
+    BODY_LIMIT = 64 * 1024
 
     attr_reader :host, :port, :interval
 
     def initialize(options = {})
       @collector = options.fetch(:collector)
+      @actions = options.fetch(:actions) { ActionRunner.new }
       @public_dir = options.fetch(:public_dir, File.expand_path('public', __dir__))
       @host = options.fetch(:host, '127.0.0.1')
       @port = options.fetch(:port, 8787)
@@ -152,14 +157,13 @@ module RunnerDashboard
       request = read_request(client)
       return unless request
       method = request[:method]
-      path = request[:path]
-      unless %w[GET HEAD].include?(method)
+      unless %w[GET HEAD POST].include?(method)
         send_response(client, 405, 'Method Not Allowed',
                       { 'Allow' => 'GET, HEAD', 'Content-Type' => 'text/plain; charset=utf-8' },
                       "Method not allowed\n", method == 'HEAD')
         return
       end
-      route(client, path, method == 'HEAD')
+      route(client, request, method == 'HEAD')
     rescue StandardError => e
       log("request error: #{e.class}: #{e.message}")
       begin
@@ -175,41 +179,94 @@ module RunnerDashboard
     def read_request(client)
       buffer = +''
       deadline = Time.now + 5
+      header_end = nil
+      separator = nil
       loop do
-        break if buffer =~ /\r?\n\r?\n/
-        remaining = deadline - Time.now
-        if remaining <= 0
-          send_response(client, 408, 'Request Timeout',
-                        { 'Content-Type' => 'text/plain; charset=utf-8' }, "Request timeout\n", false)
+        if (index = buffer.index("\r\n\r\n"))
+          header_end = index
+          separator = "\r\n\r\n"
+          break
+        elsif (index = buffer.index("\n\n"))
+          header_end = index
+          separator = "\n\n"
+          break
+        end
+        if buffer.bytesize > HEADER_LIMIT
+          send_response(client, 431, 'Request Header Fields Too Large',
+                        { 'Content-Type' => 'text/plain; charset=utf-8' }, "Headers too large\n", false)
           return nil
         end
-        ready = IO.select([client], nil, nil, remaining)
-        if ready.nil?
+        remaining = deadline - Time.now
+        if remaining <= 0 || IO.select([client], nil, nil, remaining).nil?
           send_response(client, 408, 'Request Timeout',
                         { 'Content-Type' => 'text/plain; charset=utf-8' }, "Request timeout\n", false)
           return nil
         end
         begin
-          chunk = client.read_nonblock(4096)
-          buffer << chunk
+          buffer << client.read_nonblock(8192)
         rescue IO::WaitReadable
           next
         rescue EOFError
           break
         end
       end
-      first_line = buffer.lines.first.to_s.strip
+      return nil if header_end.nil?
+      header_text = buffer.byteslice(0, header_end).to_s
+      rest = buffer.byteslice(header_end + separator.bytesize, buffer.bytesize).to_s
+      lines = header_text.split(/\r?\n/)
+      first_line = lines.shift.to_s.strip
       return nil if first_line.empty?
       method, target, _version = first_line.split(' ')
       return nil if method.nil? || target.nil?
+      headers = {}
+      lines.each do |line|
+        key, value = line.split(':', 2)
+        next if key.nil? || value.nil?
+        headers[key.strip.downcase] = value.strip
+      end
+      content_length = headers['content-length'] ? headers['content-length'].to_i : 0
+      if content_length > BODY_LIMIT
+        send_response(client, 413, 'Payload Too Large',
+                      { 'Content-Type' => 'text/plain; charset=utf-8' }, "Body too large\n", false)
+        return nil
+      end
+      body = rest
+      while body.bytesize < content_length
+        remaining = deadline - Time.now
+        if remaining <= 0 || IO.select([client], nil, nil, remaining).nil?
+          send_response(client, 408, 'Request Timeout',
+                        { 'Content-Type' => 'text/plain; charset=utf-8' }, "Request timeout\n", false)
+          return nil
+        end
+        begin
+          body << client.read_nonblock(8192)
+        rescue IO::WaitReadable
+          next
+        rescue EOFError
+          break
+        end
+      end
+      body = body.byteslice(0, content_length).to_s
       path = target.split('?', 2).first
       path = '/' if path.nil? || path.empty?
-      { method: method.upcase, path: path }
+      { method: method.upcase, path: path, headers: headers, body: body }
     rescue StandardError
       nil
     end
 
-    def route(client, path, head)
+    def route(client, request, head)
+      path = request[:path]
+      method = request[:method]
+      if path == '/api/actions/archive' || path.start_with?('/api/actions/archive/')
+        handle_archive_action(client, request, head)
+        return
+      end
+      unless %w[GET HEAD].include?(method)
+        send_response(client, 405, 'Method Not Allowed',
+                      { 'Allow' => 'GET, HEAD', 'Content-Type' => 'text/plain; charset=utf-8' },
+                      "Method not allowed\n", head)
+        return
+      end
       if (match = path.match(%r{\A/api/jobs/([A-Za-z0-9_-]+)/(\d+)/log\z}))
         handle_job_log(client, match[1], match[2], head)
         return
@@ -232,6 +289,140 @@ module RunnerDashboard
           send_text(client, 404, 'Not Found', "Not found\n", head)
         end
       end
+    end
+
+    def loopback_host?
+      %w[127.0.0.1 localhost ::1].include?(@host)
+    end
+
+    def allowed_origin?(origin)
+      allowed = [
+        "http://127.0.0.1:#{@port}",
+        "http://localhost:#{@port}",
+        "http://[::1]:#{@port}"
+      ]
+      allowed.include?(origin)
+    end
+
+    def reason_for(status)
+      {
+        400 => 'Bad Request',
+        403 => 'Forbidden',
+        404 => 'Not Found',
+        409 => 'Conflict',
+        413 => 'Payload Too Large',
+        415 => 'Unsupported Media Type',
+        500 => 'Internal Server Error'
+      }[status] || 'Error'
+    end
+
+    def authorize_action!(client, request, head)
+      unless loopback_host?
+        send_json(client, { 'error' => 'actions are disabled unless the dashboard binds to localhost' },
+                  head, 403, 'Forbidden')
+        return false
+      end
+      headers = request[:headers] || {}
+      if headers['x-runner-dashboard-action'].to_s != '1'
+        send_json(client, { 'error' => 'missing X-Runner-Dashboard-Action header' }, head, 403, 'Forbidden')
+        return false
+      end
+      unless headers['content-type'].to_s.downcase.start_with?('application/json')
+        send_json(client, { 'error' => 'Content-Type must be application/json' },
+                  head, 415, 'Unsupported Media Type')
+        return false
+      end
+      origin = headers['origin']
+      if origin && !allowed_origin?(origin)
+        send_json(client, { 'error' => 'cross-origin action request rejected' }, head, 403, 'Forbidden')
+        return false
+      end
+      true
+    end
+
+    def parse_action_body(client, request, head)
+      body = request[:body].to_s
+      if body.strip.empty?
+        send_json(client, { 'error' => 'request body must be a JSON object' }, head, 400, 'Bad Request')
+        return nil
+      end
+      parsed = JSON.parse(body)
+      unless parsed.is_a?(Hash)
+        send_json(client, { 'error' => 'request body must be a JSON object' }, head, 400, 'Bad Request')
+        return nil
+      end
+      parsed
+    rescue JSON::ParserError => e
+      send_json(client, { 'error' => "invalid JSON: #{e.message}" }, head, 400, 'Bad Request')
+      nil
+    end
+
+    def handle_archive_action(client, request, head)
+      path = request[:path]
+      method = request[:method]
+      if path == '/api/actions/archive'
+        unless %w[GET HEAD].include?(method)
+          send_response(client, 405, 'Method Not Allowed',
+                        { 'Allow' => 'GET, HEAD', 'Content-Type' => 'application/json; charset=utf-8' },
+                        '{"error":"method not allowed"}', head)
+          return
+        end
+        summary = @actions.summary
+        summary = summary.merge('actions_enabled' => loopback_host?, 'bind_host' => @host)
+        send_json(client, summary, head)
+      elsif path == '/api/actions/archive/runs'
+        unless method == 'POST'
+          send_response(client, 405, 'Method Not Allowed',
+                        { 'Allow' => 'POST', 'Content-Type' => 'application/json; charset=utf-8' },
+                        '{"error":"method not allowed"}', head)
+          return
+        end
+        return unless authorize_action!(client, request, head)
+        payload = parse_action_body(client, request, head)
+        return if payload.nil?
+        result = @actions.start(payload)
+        if result.is_a?(Hash) && result[:ok] == false
+          status = result[:status] || 400
+          send_json(client, { 'error' => result[:error] }, head, status, reason_for(status))
+        else
+          send_json(client, result, head)
+        end
+      elsif (match = path.match(%r{\A/api/actions/archive/runs/(\d+)\z}))
+        unless %w[GET HEAD].include?(method)
+          send_response(client, 405, 'Method Not Allowed',
+                        { 'Allow' => 'GET, HEAD', 'Content-Type' => 'application/json; charset=utf-8' },
+                        '{"error":"method not allowed"}', head)
+          return
+        end
+        run = @actions.run_detail(match[1])
+        if run
+          send_json(client, run, head)
+        else
+          send_json(client, { 'error' => 'run not found' }, head, 404, 'Not Found')
+        end
+      elsif (match = path.match(%r{\A/api/actions/archive/runs/(\d+)/cancel\z}))
+        unless method == 'POST'
+          send_response(client, 405, 'Method Not Allowed',
+                        { 'Allow' => 'POST', 'Content-Type' => 'application/json; charset=utf-8' },
+                        '{"error":"method not allowed"}', head)
+          return
+        end
+        return unless authorize_action!(client, request, head)
+        result = @actions.cancel(match[1])
+        if result.is_a?(Hash) && result[:ok] == false
+          status = result[:status] || 400
+          payload = { 'error' => result[:error] }
+          payload['run'] = result[:run] if result[:run]
+          send_json(client, payload, head, status, reason_for(status))
+        else
+          send_json(client, result, head)
+        end
+      else
+        send_text(client, 404, 'Not Found', "Not found\n", head)
+      end
+    rescue StandardError => e
+      log("action error: #{e.class}: #{e.message}")
+      send_json(client, { 'error' => 'action failed' }, head, 500, 'Internal Server Error')
     end
 
     def handle_job_log(client, app, job_id, head)
@@ -265,14 +456,14 @@ module RunnerDashboard
       send_response(client, 200, 'OK', headers, body, head)
     end
 
-    def send_json(client, object, head)
+    def send_json(client, object, head, status = 200, reason = 'OK')
       body = JSON.generate(object)
       headers = {
         'Content-Type' => 'application/json; charset=utf-8',
         'X-Content-Type-Options' => 'nosniff',
         'Referrer-Policy' => 'no-referrer'
       }
-      send_response(client, 200, 'OK', headers, body, head)
+      send_response(client, status, reason, headers, body, head)
     end
 
     def send_text(client, status, reason, body, head)
@@ -336,7 +527,7 @@ module RunnerDashboard
         $stderr.puts("runner-dashboard: cannot listen on #{options[:host]}:#{options[:port]}: #{e.message}")
         return 1
       end
-      $stderr.puts("runner-dashboard: serving http://#{options[:host]}:#{server.port}/ (read-only, Ctrl-C to stop)")
+      $stderr.puts("runner-dashboard: serving http://#{options[:host]}:#{server.port}/ (local ops, Ctrl-C to stop)")
       server.start
       0
     rescue Interrupt

@@ -145,10 +145,11 @@ The app's `ci.yml` jobs must target the app's labels, e.g.
 
 ## Runner status dashboard
 
-`bin/runner-dashboard` starts a read-only local web dashboard covering **every**
+`bin/runner-dashboard` starts a local web dashboard covering **every**
 configured app and its runner pairs at once — Docker containers, dind health, the
 local runner lifecycle, GitHub registrations, active/queued self-hosted jobs, and
-live CPU/memory usage:
+live CPU/memory usage — plus an **Archive** tab for the shared Linear ticket
+archiver:
 
 ```bash
 cd ci-runner
@@ -158,13 +159,18 @@ bin/runner-dashboard --interval 30    # slower background poll (default 15s)
 bin/runner-dashboard --once           # one JSON snapshot to stdout, then exit
 ```
 
-It is **read-only** (GET/HEAD only; no buttons that change runners — recovery
-commands are shown to copy), binds `127.0.0.1` by default, and never puts PATs or
-secrets in the page or JSON. The UI has an **Overview** tab (summary, alerts, and
-app status tiles) plus **one tab per app**, deep-linkable via `#/app/<app>`; it
-auto-refreshes every 5s from `/api/status`; the background poller refreshes the
-snapshot every `--interval` seconds and keeps the previous snapshot (marked stale)
-if collection fails.
+The status tabs are **read-only** (no buttons that change runners — recovery
+commands are shown to copy). The **Archive** tab is the one action surface: it runs
+`script/archive_done_linear_tickets.rb` through validated argv (no shell), and
+actions are disabled unless the server binds loopback and receives a same-origin
+JSON `POST` with the `X-Runner-Dashboard-Action: 1` header. It binds `127.0.0.1` by
+default and never puts PATs, Linear keys, or other secrets in the page or JSON.
+
+The UI has an **Overview** tab (summary, alerts, and app status tiles), **one tab
+per app** (deep-linkable via `#/app/<app>`), and an **Archive** tab (`#/archive`).
+Status auto-refreshes every 5s from `/api/status`; the background poller refreshes
+the snapshot every `--interval` seconds and keeps the previous snapshot (marked
+stale) if collection fails.
 
 Data sources and requirements:
 
@@ -192,6 +198,20 @@ auto-refreshes every 2s with optional follow-tail. After the job completes (or i
 the runner is gone) it falls back to the GitHub Actions job log via `gh api`. Output
 is capped to the last 256 KiB and the panel links to the job on GitHub. (Steps whose
 own stdout is buffered may only appear once they flush or finish.)
+
+**Archive tab (Linear tickets):** runs `script/archive_done_linear_tickets.rb` with
+form filters for team key(s), project name(s)/ID(s), closed states (Done / Canceled /
+Duplicate), threshold, keep, and archive-all. The flow is **preview, then confirm**:
+*Dry run (preview)* shows the exact output and ticket list; *Archive…* is enabled only
+after a matching successful preview and opens an inline confirmation before running.
+The server requires `confirm: true` for non-dry-run requests and only passes `--yes`
+for a confirmed whole-workspace `--all`. Runs execute in the background with live
+output (redacted, capped to the last 256 KiB), recent-run history (last 10, in memory),
+and cancel support. Endpoints: `GET /api/actions/archive`,
+`POST /api/actions/archive/runs`, `GET /api/actions/archive/runs/<id>`,
+`POST /api/actions/archive/runs/<id>/cancel`. `LINEAR_API_KEY` is read from the
+server's environment or, if absent, the archiver asks your login shell for it — set
+`SHELL` in a LaunchAgent environment if you rely on `~/.zshrc` (e.g. `SHELL=/bin/zsh`).
 
 ## Add an app
 
