@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CI runner dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="topbar">
+    <div class="brand">
+      <h1>CI runner dashboard</h1>
+      <p class="subtitle">Self-hosted Actions runners &middot; read-only</p>
+    </div>
+    <div class="controls">
+      <span id="refresh-status" class="pill" role="status" aria-live="polite">Loading&hellip;</span>
+      <button id="refresh-btn" type="button">Refresh</button>
+      <button id="pause-btn" type="button" aria-pressed="false">Pause auto-refresh</button>
+    </div>
+  </header>
+
+  <main id="content">
+    <div id="stale-banner" class="banner banner-critical" role="alert" hidden></div>
+    <section id="summary" class="summary-grid" aria-label="Summary"></section>
+    <section id="alerts" class="alerts" aria-label="Alerts"></section>
+    <section id="apps" class="app-grid" aria-label="Runner apps"></section>
+    <section id="errors" class="section" aria-label="Data source errors"></section>
+    <footer class="footer" id="footer"></footer>
+  </main>
+
+  <noscript>
+    <p class="banner banner-warning">JavaScript is required to view the live dashboard. The raw snapshot is available at <a href="/api/status">/api/status</a>.</p>
+  </noscript>
+  <script src="/app.js"></script>
+</body>
+</html>

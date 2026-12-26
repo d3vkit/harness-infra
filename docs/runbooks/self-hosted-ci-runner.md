@@ -30,10 +30,28 @@ cp apps/secret.env.example apps/<app>.secret.env   # set GITHUB_PAT (Administrat
 bin/ci-runner <app> up 2                            # 2 parallel pairs
 bin/ci-runner <app> status | logs [i] | down
 bin/ci-runner <app> reset 2                         # clean recovery: down → clear registrations → up
+bin/runner-dashboard                               # read-only web view of all apps at http://127.0.0.1:8787/
 ```
 
 `reset` recovers runners stuck after a restart/cutover (same-name GitHub
 "session already exists" conflicts): it clears the app's registrations and re-registers fresh.
+
+`bin/runner-dashboard` gives the at-a-glance view across every configured app: container and
+dind health, GitHub online/busy state, the local runner lifecycle, current/queued self-hosted
+jobs, and resource usage. Read its alert banner first:
+
+- **GitHub online but local `disconnected`** (or container up but registration offline/absent)
+  is the silent-dead/retry-loop shape the watchdog is meant to bound — check VM RAM and the
+  runner container's recent re-registers; `reset` is the manual recovery if it persists.
+- **dind unhealthy/stopped, runner restarting/exited** — pair-local failure; inspect
+  `bin/ci-runner <app> logs N`, then `reset N`.
+- **Queued jobs > online idle runners** — work is waiting; either runners are down/starved
+  or you need more pairs (size to VM RAM first).
+- **Busy mismatch** — GitHub and the local log disagree briefly around job transitions; a
+  persistent mismatch points at a stuck listener or stale session.
+- **Data-source errors** — e.g. `gh` unauthenticated or Docker unavailable; the dashboard
+  still renders whatever local data it could collect.
+- Use `bin/runner-dashboard --once` for a JSON snapshot in scripts or while debugging.
 
 A runner that has gone **silently offline** — up in `docker ps` (and maybe still "online" on
 GitHub) but taking no jobs because its session was dropped server-side — is now handled

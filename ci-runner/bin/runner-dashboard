@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Local read-only web dashboard for the shared self-hosted CI runners.
+# Usage: bin/runner-dashboard [--port 8787] [--interval 15] [--once] [--help]
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")/.." && pwd)"   # ci-runner/
+exec ruby "$DIR/dashboard/server.rb" "$@"

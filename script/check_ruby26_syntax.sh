@@ -37,11 +37,14 @@ targets=()
 if [ "$#" -gt 0 ]; then
   targets=("$@")
 else
-  # Every .rb here is host-side and agent-invoked, so all of them carry the same
-  # non-interactive-shell exposure. Globbing the directory rather than keeping a hand-written
-  # list means a newly added script cannot quietly opt out of the floor. If one ever genuinely
-  # needs 3.x, this check going red is the right place to make that call deliberately.
-  while IFS= read -r f; do targets+=("$f"); done < <(find script -maxdepth 1 -name '*.rb' | sort)
+  # Every .rb here (and under ci-runner/dashboard) is host-side and agent-invoked, so all of
+  # them carry the same non-interactive-shell exposure. Globbing the directories rather than
+  # keeping a hand-written list means a newly added script cannot quietly opt out of the floor.
+  # If one ever genuinely needs 3.x, this check going red is the right place to make that call
+  # deliberately.
+  while IFS= read -r f; do targets+=("$f"); done < <(
+    { find script -maxdepth 1 -name '*.rb'; find ci-runner/dashboard -name '*.rb'; } | sort
+  )
 fi
 
 if [ "${#targets[@]}" -eq 0 ]; then
