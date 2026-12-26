@@ -2,7 +2,14 @@
   'use strict';
 
   const REFRESH_MS = 5000;
-  const state = { paused: false, timer: null, data: null, fetchError: null, loading: false };
+  const state = {
+    paused: false,
+    timer: null,
+    data: null,
+    fetchError: null,
+    loading: false,
+    activeTab: { type: 'overview' }
+  };
 
   function h(tag, attrs) {
     const el = document.createElement(tag);
@@ -134,6 +141,42 @@
     return h('div', { class: 'fact' }, h('dt', { text: label }), h('dd', null, valueNodes));
   }
 
+  function appRoute(name) {
+    return '#/app/' + encodeURIComponent(name);
+  }
+
+  function hashForTab(tab) {
+    return tab && tab.type === 'app' ? appRoute(tab.app) : '#/overview';
+  }
+
+  function readTabFromHash() {
+    const hash = window.location.hash || '';
+    const match = hash.match(/^#\/app\/(.+)$/);
+    if (match) {
+      let name = match[1];
+      try {
+        name = decodeURIComponent(name);
+      } catch (err) {
+        // Keep the raw hash segment if it is not valid percent-encoding.
+      }
+      if (name) return { type: 'app', app: name };
+    }
+    return { type: 'overview' };
+  }
+
+  function selectTab(tab) {
+    state.activeTab = tab;
+    const next = hashForTab(tab);
+    if (window.location.hash !== next) {
+      if (window.history && window.history.pushState) {
+        window.history.pushState(null, '', next);
+      } else {
+        window.location.hash = next;
+      }
+    }
+    renderDashboard(state.data);
+  }
+
   function renderSummary(data) {
     const summary = data.summary || {};
     const critical = summary.alerts_critical || 0;
@@ -177,9 +220,8 @@
     });
   }
 
-  function renderAlerts(data) {
-    const alerts = data.alerts || [];
-    const heading = h('h2', { text: 'Alerts (' + alerts.length + ')' });
+  function renderAlertsList(alerts, title) {
+    const heading = h('h2', { text: (title || 'Alerts') + ' (' + alerts.length + ')' });
     if (alerts.length === 0) {
       return [heading, h('p', { class: 'empty-note', text: 'No active alerts.' })];
     }
@@ -194,6 +236,11 @@
       );
     }));
     return [heading, list];
+  }
+
+  function renderAlertsSection(alerts, title) {
+    return h('section', { class: 'alerts', 'aria-label': title || 'Alerts' },
+      renderAlertsList(alerts, title));
   }
 
   function renderResources(label, stats) {
@@ -394,25 +441,161 @@
     ];
   }
 
-  function render(data) {
-    state.data = data;
+  function renderAppTile(app) {
+    const pairs = app.pairs || [];
+    const online = pairs.filter(function (pair) {
+      return pair.github && pair.github.registered && pair.github.status === 'online';
+    }).length;
+    const busy = pairs.filter(function (pair) {
+      return (pair.github && pair.github.busy) || (pair.lifecycle && pair.lifecycle.state === 'busy');
+    }).length;
+    const activeJobs = (app.active_jobs || []).length;
+    const queuedJobs = (app.queued_jobs || []).length;
+    const stats = pairs.length + ' pair' + (pairs.length === 1 ? '' : 's') + ' · ' + online + ' online · ' + busy + ' busy';
+    const jobStats = (activeJobs || queuedJobs) ? ' · ' + activeJobs + ' active / ' + queuedJobs + ' queued' : '';
+    return h('a', {
+      class: 'app-tile app-tile-' + (app.health || 'ok'),
+      href: appRoute(app.app),
+      'aria-label': 'Open ' + app.app + ' dashboard'
+    },
+      h('div', { class: 'app-tile-head' },
+        h('span', { class: 'app-tile-name', text: app.app }),
+        healthBadge(app.health)
+      ),
+      h('div', { class: 'app-tile-meta' },
+        h('code', { text: app.repo }),
+        app.stack ? h('span', { text: app.stack }) : null,
+        !app.configured ? h('span', { text: 'not configured' }) : null
+      ),
+      h('div', { class: 'app-tile-stats', text: stats + jobStats })
+    );
+  }
+
+  function renderOverviewTab(data, apps) {
+    return [
+      h('section', { class: 'summary-grid', 'aria-label': 'Summary' }, renderSummary(data)),
+      renderAlertsSection(data.alerts || [], 'Alerts'),
+      h('section', { class: 'overview-apps', 'aria-label': 'Apps' },
+        h('h2', { text: 'Apps (' + apps.length + ')' }),
+        apps.length
+          ? h('div', { class: 'app-tiles' }, apps.map(renderAppTile))
+          : h('p', { class: 'empty-note', text: 'No apps configured.' })
+      )
+    ];
+  }
+
+  function renderAppTab(data, app) {
+    const relevant = (data.alerts || []).filter(function (alert) {
+      return !alert.app || alert.app === app.app;
+    });
+    return [
+      renderAlertsSection(relevant, app.app + ' alerts'),
+      h('section', { class: 'app-panel', 'aria-label': app.app }, renderApp(app))
+    ];
+  }
+
+  function renderTabs(apps, activeTab) {
+    const tabs = [{ type: 'overview', label: 'Overview' }].concat(apps.map(function (app) {
+      return { type: 'app', app: app.app, label: app.app, health: app.health };
+    }));
+    const buttons = tabs.map(function (tab) {
+      const selected = tab.type === activeTab.type &&
+        (tab.type !== 'app' || tab.app === activeTab.app);
+      const idSuffix = tab.type === 'app' ? 'app-' + tab.app : 'overview';
+      const id = 'tab-' + idSuffix.replace(/[^A-Za-z0-9_-]/g, '-');
+      const children = [];
+      if (tab.type === 'app') {
+        children.push(h('span', {
+          class: 'tab-dot tab-dot-' + (tab.health || 'ok'),
+          'aria-hidden': 'true'
+        }));
+      }
+      children.push(h('span', { text: tab.label }));
+      const button = h('button', {
+        type: 'button',
+        class: 'tab' + (selected ? ' tab-active' : ''),
+        role: 'tab',
+        id: id,
+        'aria-selected': selected ? 'true' : 'false',
+        'aria-controls': 'tab-panel',
+        tabindex: selected ? '0' : '-1'
+      }, children);
+      button.addEventListener('click', function () {
+        selectTab(tab.type === 'app' ? { type: 'app', app: tab.app } : { type: 'overview' });
+      });
+      return button;
+    });
+    buttons.forEach(function (button, index) {
+      button.addEventListener('keydown', function (event) {
+        let nextIndex = null;
+        if (event.key === 'ArrowRight') nextIndex = (index + 1) % buttons.length;
+        else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + buttons.length) % buttons.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = buttons.length - 1;
+        if (nextIndex !== null) {
+          event.preventDefault();
+          buttons[nextIndex].focus();
+          buttons[nextIndex].click();
+        }
+      });
+    });
+    const nav = document.getElementById('tabs');
+    if (nav) {
+      nav.replaceChildren();
+      append(nav, buttons);
+    }
+    const panel = document.getElementById('tab-panel');
+    if (panel) {
+      const activeButton = buttons.find(function (button) {
+        return button.getAttribute('aria-selected') === 'true';
+      });
+      if (activeButton) panel.setAttribute('aria-labelledby', activeButton.id);
+    }
+  }
+
+  function renderDashboard(data) {
+    const safeData = data || {
+      summary: {}, alerts: [], apps: [], errors: [], generated_at: null
+    };
+    const apps = safeData.apps || [];
+    let active = state.activeTab || { type: 'overview' };
+    let app = null;
+    if (active.type === 'app') {
+      app = apps.find(function (item) { return item.app === active.app; }) || null;
+      // Keep the requested deep-link tab while the first snapshot is still loading
+      // (no generated_at yet); only fall back to Overview once data proves the app is gone.
+      if (!app && safeData.generated_at) {
+        active = { type: 'overview' };
+        state.activeTab = active;
+      }
+    }
     const staleBanner = document.getElementById('stale-banner');
     if (staleBanner) {
-      if (data.stale || data.last_error) {
+      if (safeData.stale || safeData.last_error) {
         staleBanner.hidden = false;
         staleBanner.textContent = 'Collection problem — showing last snapshot' +
-          (data.generated_at ? ' from ' + relativeTime(data.generated_at) : '') +
-          (data.last_error ? ': ' + data.last_error : '');
+          (safeData.generated_at ? ' from ' + relativeTime(safeData.generated_at) : '') +
+          (safeData.last_error ? ': ' + safeData.last_error : '');
       } else {
         staleBanner.hidden = true;
         staleBanner.textContent = '';
       }
     }
-    replace('summary', renderSummary(data));
-    replace('alerts', renderAlerts(data));
-    replace('apps', (data.apps || []).map(renderApp));
-    replace('errors', renderErrors(data));
-    replace('footer', renderFooter(data));
+    renderTabs(apps, active);
+    if (active.type === 'app' && app) {
+      replace('tab-panel', renderAppTab(safeData, app));
+    } else if (active.type === 'app') {
+      replace('tab-panel', [h('p', { class: 'empty-note', text: 'Loading ' + active.app + '…' })]);
+    } else {
+      replace('tab-panel', renderOverviewTab(safeData, apps));
+    }
+    replace('errors', renderErrors(safeData));
+    replace('footer', renderFooter(safeData));
+  }
+
+  function render(data) {
+    state.data = data;
+    renderDashboard(data);
   }
 
   function setRefreshStatus(text, tone) {
@@ -481,6 +664,26 @@
         schedule();
       });
     }
+    const skipLink = document.querySelector('.skip-link');
+    if (skipLink) {
+      skipLink.addEventListener('click', function (event) {
+        event.preventDefault();
+        const content = document.getElementById('content');
+        if (content) {
+          content.setAttribute('tabindex', '-1');
+          content.focus();
+        }
+      });
+    }
+    state.activeTab = readTabFromHash();
+    window.addEventListener('hashchange', function () {
+      state.activeTab = readTabFromHash();
+      renderDashboard(state.data);
+    });
+    window.addEventListener('popstate', function () {
+      state.activeTab = readTabFromHash();
+      renderDashboard(state.data);
+    });
     render({ summary: {}, alerts: [], apps: [], errors: [], generated_at: null });
     load().then(schedule);
     setInterval(updateFreshness, 1000);
