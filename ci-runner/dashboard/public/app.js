@@ -2,13 +2,15 @@
   'use strict';
 
   const REFRESH_MS = 5000;
+  const LOG_REFRESH_MS = 2000;
   const state = {
     paused: false,
     timer: null,
     data: null,
     fetchError: null,
     loading: false,
-    activeTab: { type: 'overview' }
+    activeTab: { type: 'overview' },
+    logViewer: null
   };
 
   function h(tag, attrs) {
@@ -258,7 +260,7 @@
     );
   }
 
-  function renderPair(pair) {
+  function renderPair(pair, appName) {
     const runner = pair.containers ? pair.containers.runner : null;
     const dind = pair.containers ? pair.containers.dind : null;
     const lifecycle = pair.lifecycle || {};
@@ -310,6 +312,7 @@
           job.head_branch ? h('span', { class: 'job-meta', text: job.head_branch }) : null,
           job.run_number ? h('span', { class: 'job-meta', text: 'run #' + job.run_number }) : null,
           job.html_url ? safeGithubLink(job.html_url, 'view run') : null,
+          job.id && appName ? logButton(appName, job) : null,
           job.started_at ? h('span', { class: 'job-meta', text: 'started ' + relativeTime(job.started_at) }) : null,
           job.source ? h('span', { class: 'job-meta', text: '(source: ' + job.source + ')' }) : null
         )
@@ -354,7 +357,7 @@
     );
   }
 
-  function renderJobList(title, jobs) {
+  function renderJobList(title, jobs, appName, allowLogs) {
     if (!jobs || jobs.length === 0) return null;
     return h('div', null,
       h('h3', { text: title + ' (' + jobs.length + ')' }),
@@ -365,7 +368,8 @@
           job.head_branch ? h('span', { class: 'job-meta', text: job.head_branch }) : null,
           job.run_number ? h('span', { class: 'job-meta', text: 'run #' + job.run_number }) : null,
           job.labels && job.labels.length ? h('span', { class: 'job-meta', text: '[' + job.labels.join(', ') + ']' }) : null,
-          job.html_url ? safeGithubLink(job.html_url, 'view run') : null
+          job.html_url ? safeGithubLink(job.html_url, 'view run') : null,
+          allowLogs && job.id && appName ? logButton(appName, job) : null
         );
       }))
     );
@@ -382,7 +386,7 @@
     ];
     const pairs = app.pairs || [];
     const pairSection = pairs.length
-      ? h('div', { class: 'pair-list' }, pairs.map(renderPair))
+      ? h('div', { class: 'pair-list' }, pairs.map(function (pair) { return renderPair(pair, app.app); }))
       : h('p', { class: 'empty-note', text: 'No runner pairs running.' });
 
     const githubErrors = app.github_errors || {};
@@ -415,7 +419,7 @@
         ? h('p', { class: 'empty-note', text: 'No secret configured — GitHub checks skipped (stub or not onboarded).' })
         : null,
       pairSection,
-      renderJobList('Active jobs', app.active_jobs),
+      renderJobList('Active jobs', app.active_jobs, app.app, true),
       renderJobList('Queued jobs', app.queued_jobs),
       latestNode,
       errorNotes
@@ -570,6 +574,9 @@
       }
     }
     const staleBanner = document.getElementById('stale-banner');
+    if (state.logViewer && (active.type !== 'app' || active.app !== state.logViewer.app)) {
+      closeJobLog();
+    }
     if (staleBanner) {
       if (safeData.stale || safeData.last_error) {
         staleBanner.hidden = false;
@@ -596,6 +603,188 @@
   function render(data) {
     state.data = data;
     renderDashboard(data);
+  }
+
+  function logEl(id) {
+    return document.getElementById(id);
+  }
+
+  function logButton(appName, job) {
+    const button = h('button', { type: 'button', class: 'small-btn' }, 'View logs');
+    button.addEventListener('click', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      openJobLog(appName, job);
+    });
+    return button;
+  }
+
+  function setLogStatus(text, tone) {
+    const el = logEl('log-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'pill' + (tone ? ' pill-' + tone : '');
+  }
+
+  function clearLogTimer(viewer) {
+    if (viewer && viewer.timer) {
+      clearTimeout(viewer.timer);
+      viewer.timer = null;
+    }
+  }
+
+  function closeJobLog() {
+    const viewer = state.logViewer;
+    if (viewer) clearLogTimer(viewer);
+    state.logViewer = null;
+    const section = logEl('log-viewer');
+    if (section) section.hidden = true;
+    const output = logEl('log-output');
+    if (output) output.textContent = '';
+    const errorBox = logEl('log-error');
+    if (errorBox) {
+      errorBox.hidden = true;
+      errorBox.textContent = '';
+    }
+    const footer = logEl('log-footer');
+    if (footer) footer.replaceChildren();
+    setLogStatus('Idle', '');
+  }
+
+  function openJobLog(appName, job) {
+    closeJobLog();
+    const viewer = { app: appName, job: job, data: null, timer: null, seq: 0, loading: false };
+    state.logViewer = viewer;
+    const section = logEl('log-viewer');
+    if (!section) return;
+    section.hidden = false;
+    const title = logEl('log-title');
+    if (title) title.textContent = 'Logs: ' + job.name;
+    const meta = logEl('log-meta');
+    if (meta) {
+      meta.replaceChildren();
+      const parts = [appName];
+      if (job.workflow) parts.push(job.workflow);
+      if (job.head_branch) parts.push(job.head_branch);
+      if (job.run_number) parts.push('run #' + job.run_number);
+      if (job.runner_name) parts.push(job.runner_name);
+      meta.appendChild(h('span', { text: parts.join(' · ') }));
+    }
+    const githubLink = logEl('log-github');
+    if (githubLink) {
+      if (typeof job.html_url === 'string' && /^https:\/\/github\.com\//.test(job.html_url)) {
+        githubLink.href = job.html_url;
+        githubLink.hidden = false;
+      } else {
+        githubLink.hidden = true;
+        githubLink.removeAttribute('href');
+      }
+    }
+    const output = logEl('log-output');
+    if (output) output.textContent = '';
+    const errorBox = logEl('log-error');
+    if (errorBox) {
+      errorBox.hidden = true;
+      errorBox.textContent = '';
+    }
+    const footer = logEl('log-footer');
+    if (footer) footer.replaceChildren();
+    setLogStatus('Loading…', '');
+    if (section.scrollIntoView) {
+      try {
+        section.scrollIntoView({ block: 'nearest' });
+      } catch (err) {
+        // Older browsers without options support still get the inline panel.
+      }
+    }
+    fetchJobLog(viewer);
+  }
+
+  function scheduleLogFetch(viewer, delay) {
+    clearLogTimer(viewer);
+    if (!viewer || state.logViewer !== viewer) return;
+    viewer.timer = setTimeout(function () {
+      viewer.timer = null;
+      fetchJobLog(viewer);
+    }, delay);
+  }
+
+  function fetchJobLog(viewer) {
+    if (!viewer || state.logViewer !== viewer) return;
+    if (viewer.loading) {
+      scheduleLogFetch(viewer, LOG_REFRESH_MS);
+      return;
+    }
+    viewer.loading = true;
+    const seq = ++viewer.seq;
+    const url = '/api/jobs/' + encodeURIComponent(viewer.app) + '/' + encodeURIComponent(viewer.job.id) + '/log';
+    fetch(url, { cache: 'no-store' })
+      .then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        viewer.loading = false;
+        if (state.logViewer !== viewer || seq !== viewer.seq) return;
+        viewer.data = data;
+        renderLogData(viewer, data);
+        if (data.state === 'completed' && data.available) {
+          setLogStatus('Completed', 'ok');
+          clearLogTimer(viewer);
+        } else {
+          setLogStatus(data.available ? 'Live' : (data.state === 'running' ? 'Waiting…' : 'Unavailable'),
+            data.available ? 'ok' : 'warning');
+          scheduleLogFetch(viewer, LOG_REFRESH_MS);
+        }
+      })
+      .catch(function (err) {
+        viewer.loading = false;
+        if (state.logViewer !== viewer || seq !== viewer.seq) return;
+        setLogStatus('Error', 'critical');
+        const errorBox = logEl('log-error');
+        if (errorBox) {
+          errorBox.hidden = false;
+          errorBox.textContent = 'Could not load job logs: ' + (err && err.message ? err.message : String(err));
+        }
+        scheduleLogFetch(viewer, LOG_REFRESH_MS);
+      });
+  }
+
+  function renderLogData(viewer, data) {
+    const output = logEl('log-output');
+    const follow = logEl('log-follow');
+    if (output) {
+      const previousScroll = output.scrollTop;
+      const following = follow ? follow.checked : true;
+      output.textContent = data.content || '';
+      if (following) {
+        output.scrollTop = output.scrollHeight;
+      } else {
+        output.scrollTop = previousScroll;
+      }
+    }
+    const errorBox = logEl('log-error');
+    if (errorBox) {
+      if (!data.available && data.error) {
+        errorBox.hidden = false;
+        errorBox.textContent = data.error;
+      } else {
+        errorBox.hidden = true;
+        errorBox.textContent = '';
+      }
+    }
+    const footer = logEl('log-footer');
+    if (footer) {
+      footer.replaceChildren();
+      const bits = [];
+      if (data.source) bits.push('Source: ' + (data.source === 'runner-log' ? 'runner live log' : 'GitHub job logs'));
+      bits.push('Lines: ' + (data.content ? data.content.split('\n').length : 0));
+      bits.push('Size: ' + formatBytes(data.bytes || 0) +
+        (data.total_bytes && data.total_bytes > (data.bytes || 0) ? ' of ' + formatBytes(data.total_bytes) : ''));
+      if (data.truncated) bits.push('Showing last ' + formatBytes(256 * 1024) + ' only');
+      if (data.fetched_at) bits.push('Fetched ' + relativeTime(data.fetched_at));
+      bits.forEach(function (text) { footer.appendChild(h('span', { text: text })); });
+    }
   }
 
   function setRefreshStatus(text, tone) {
@@ -664,6 +853,28 @@
         schedule();
       });
     }
+    const logClose = document.getElementById('log-close');
+    if (logClose) {
+      logClose.addEventListener('click', function () { closeJobLog(); });
+    }
+    const logRefresh = document.getElementById('log-refresh');
+    if (logRefresh) {
+      logRefresh.addEventListener('click', function () {
+        if (state.logViewer) fetchJobLog(state.logViewer);
+      });
+    }
+    const logFollow = document.getElementById('log-follow');
+    if (logFollow) {
+      logFollow.addEventListener('change', function () {
+        if (logFollow.checked) {
+          const output = document.getElementById('log-output');
+          if (output) output.scrollTop = output.scrollHeight;
+        }
+      });
+    }
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && state.logViewer) closeJobLog();
+    });
     const skipLink = document.querySelector('.skip-link');
     if (skipLink) {
       skipLink.addEventListener('click', function (event) {

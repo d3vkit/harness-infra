@@ -8,18 +8,27 @@ require 'uri'
 require_relative '../server'
 
 class FakeCollector
-  attr_accessor :fail_next
+  attr_accessor :fail_next, :job_log_response
 
   def initialize(snapshot)
     @snapshot = snapshot
     @fail_next = false
     @calls = 0
+    @job_log_response = {
+      'app' => 'kyra', 'job_id' => '123', 'available' => true, 'state' => 'running',
+      'source' => 'runner-log', 'content' => "hello log\n", 'bytes' => 10,
+      'total_bytes' => 10, 'truncated' => false, 'error' => nil
+    }
   end
 
   def collect
     @calls += 1
     raise 'collector exploded' if @fail_next
     @snapshot
+  end
+
+  def job_log(_app, _job_id, _snapshot)
+    @job_log_response
   end
 end
 
@@ -130,6 +139,21 @@ class ServerTest < Minitest::Test
     assert_equal 1, data['apps'].length
     assert_equal 'kyra', data['apps'].first['app']
     assert(data['errors'].any? { |e| e['source'] == 'collector' })
+  end
+
+  def test_serves_job_log_json
+    res = get('/api/jobs/kyra/123/log')
+    assert_equal 200, res[:status]
+    assert_includes res[:headers]['content-type'], 'application/json'
+    data = JSON.parse(res[:body])
+    assert_equal true, data['available']
+    assert_equal 'hello log', data['content'].strip
+  end
+
+  def test_invalid_job_log_paths_return_404
+    assert_equal 404, get('/api/jobs/kyra/not-a-number/log')[:status]
+    assert_equal 404, get('/api/jobs/kyra/123/other')[:status]
+    assert_equal 404, get('/api/jobs/../123/log')[:status]
   end
 
   def test_cli_parse_options_defaults_and_overrides
