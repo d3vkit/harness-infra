@@ -20,7 +20,12 @@ here, like the shared Postgres and the global rule tiers.
 
 Each runner shares its own dind's network namespace, so the job's `services:` land
 on `localhost` exactly like a hosted runner — the app's `ci.yml` only needs
-`runs-on: [self-hosted, …, <app>]`.
+`runs-on: [self-hosted, …, <app>]`. Each pair also shares a per-pair `runner-work`
+volume at `/home/runner/_work` between `runner` and `dind`, so bind mounts of workspace
+paths resolve in the nested daemon instead of becoming empty directories (VEN-1522/VEN-1523).
+`entrypoint.sh` chowns the fresh volume to `runner`, prunes stale top-level workspace dirs
+and `_work/_temp`, and preserves the current repo's warm checkout plus `_tool`/`_actions`
+caches; see [`ci-runner/README.md`](../../ci-runner/README.md#how-it-works).
 
 ## Run runners for an app
 
@@ -35,6 +40,12 @@ bin/runner-dashboard                               # read-only web view of all a
 
 `reset` recovers runners stuck after a restart/cutover (same-name GitHub
 "session already exists" conflicts): it clears the app's registrations and re-registers fresh.
+
+After pulling a change to `ci-runner/compose.yaml` (for example the shared `runner-work`
+workspace volume), recreate every existing pair with `bin/ci-runner <app> reset` (or `down`
+then `up`): Compose only adds the new mount when it recreates the containers. The
+`runner-work` volume itself survives `down`/`reset`, like `bundle-cache` and `dind-storage`;
+remove `<project>_runner-work` to wipe the workspace and its caches.
 
 `bin/runner-dashboard` gives the at-a-glance view across every configured app: container and
 dind health, GitHub online/busy state, the local runner lifecycle, current/queued self-hosted

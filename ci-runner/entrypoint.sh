@@ -80,6 +80,48 @@ done
 # filled last time.
 scrub() { "$@" || echo "⚠️  cycle cleanup: '$*' failed; continuing (state may accumulate)." >&2; }
 
+WORK_DIR="/home/runner/_work"
+
+# The shared runner-work volume is initialized by dind, which starts first as root and has
+# no /home/runner/_work in its image, so a fresh volume is root-owned. Hand it to the
+# runner user before config.sh/checkout writes; likewise any top-level entry dind created
+# as root while resolving a bind mount.
+ensure_work_ownership() {
+  local uid gid entry
+  uid="$(id -u)"
+  gid="$(id -g)"
+  [ -d "$WORK_DIR" ] || return 0
+  if [ "$(stat -c '%u:%g' "$WORK_DIR")" != "${uid}:${gid}" ]; then
+    scrub sudo chown "${uid}:${gid}" "$WORK_DIR"
+  fi
+  for entry in "$WORK_DIR"/* "$WORK_DIR"/.[!.]* "$WORK_DIR"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    if [ "$(stat -c '%u' "$entry")" != "$uid" ]; then
+      scrub sudo chown -R "${uid}:${gid}" "$entry"
+    fi
+  done
+}
+
+# Keep the shared workspace bounded across ephemeral cycles: drop stale top-level checkout
+# dirs (anything that is neither the current repo nor a runner-managed `_*` dir such as
+# _tool/_actions) and clear per-job scratch in _temp. The current repo's warm checkout and
+# tool/action caches are preserved deliberately.
+prune_work_dir() {
+  local entry name
+  [ -d "$WORK_DIR" ] || return 0
+  for entry in "$WORK_DIR"/* "$WORK_DIR"/.[!.]* "$WORK_DIR"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name="${entry##*/}"
+    if [[ "$name" == _* || "$name" == "$REPO_NAME" ]]; then continue; fi
+    echo "🧹 Removing stale workspace entry: ${name}"
+    scrub sudo rm -rf "$entry"
+  done
+  for entry in "$WORK_DIR"/_temp/* "$WORK_DIR"/_temp/.[!.]* "$WORK_DIR"/_temp/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    scrub sudo rm -rf "$entry"
+  done
+}
+
 # 1. The paired dind daemon. dind is per-pair scratch (one Compose project per pair, each
 #    with its own dind-storage), so everything inside it is disposable between jobs.
 #    `rm -fv` catches what `system prune` cannot: prune only removes *stopped* containers,
@@ -98,17 +140,20 @@ scrub docker system prune -f >/dev/null
 # *named* volumes, which anonymous-only pruning leaves behind forever. A surviving
 # supabase_db_* volume is worse than a full disk — `supabase start` restores its stale
 # PGDATA and `db:migrate` applies only the delta, so the parity gate passes against
-# week-old schema the PR never produced. Safe: this pair's dind-storage and bundle-cache
-# are volumes of the *host* daemon and are not visible from inside dind.
+# week-old schema the PR never produced. Safe: the host volumes backing dind-storage,
+# bundle-cache and runner-work are not registered as volumes in dind's daemon.
 scrub docker volume prune -af >/dev/null
 
 # 2. This container's own filesystem. Unaffected by DOCKER_HOST, and never reset by the
-#    restart, so job leftovers accumulate for the container's whole life. `_work/` is
-#    deliberately untouched: it holds the warm checkout and the tool cache.
+#    restart, so job leftovers accumulate for the container's whole life.
 scrub rm -rf /tmp/ferrum_user_data_dir_* /tmp/.org.chromium.*
 if [ -d /home/runner/_diag ]; then
   scrub find /home/runner/_diag -type f -mtime +1 -delete
 fi
+
+# 3. The shared workspace volume (mounted in both runner and dind).
+ensure_work_ownership
+prune_work_dir
 
 echo "🔑 Minting a runner registration token for ${REPO_OWNER}/${REPO_NAME}…"
 if ! REG_TOKEN="$(mint_runner_token registration-token)" || [ -z "$REG_TOKEN" ]; then
