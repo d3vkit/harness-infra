@@ -23,7 +23,8 @@
   <main id="content">
     <div id="stale-banner" class="banner banner-critical" role="alert" hidden></div>
     <nav id="tabs" class="tabs" role="tablist" aria-label="Dashboard views"></nav>
-    <section id="log-viewer" class="log-viewer" aria-label="Job logs" hidden>
+    <div id="log-backdrop" class="modal-backdrop" hidden></div>
+    <section id="log-viewer" class="log-viewer" role="dialog" aria-modal="true" aria-labelledby="log-title" tabindex="-1" hidden>
       <div class="log-head">
         <div class="log-title">
           <h2 id="log-title">Job logs</h2>
@@ -34,7 +35,7 @@
           <label class="check"><input type="checkbox" id="log-follow" checked> Follow tail</label>
           <button id="log-refresh" type="button">Refresh</button>
           <a id="log-github" class="button-link" target="_blank" rel="noopener noreferrer" hidden>Open in GitHub</a>
-          <button id="log-close" type="button">Close</button>
+          <button id="log-close" type="button" class="modal-close" aria-label="Close logs" title="Close">&times;</button>
         </div>
       </div>
       <div id="log-error" class="banner banner-warning" role="alert" hidden></div>

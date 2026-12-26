@@ -275,7 +275,25 @@ main {
 .run-jobs summary { margin-bottom: 4px; }
 .run-jobs .jobs-list { padding-left: 0; }
 
+body.modal-open { overflow: hidden; }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 12, 18, 0.62);
+  z-index: 50;
+}
+.modal-backdrop[hidden] { display: none; }
+
 .log-viewer {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(1100px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  z-index: 60;
   background: var(--surface);
   border: 1px solid var(--accent);
   border-radius: var(--radius);
@@ -283,9 +301,15 @@ main {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
 }
 .log-viewer[hidden] { display: none; }
+.modal-close {
+  font-size: 20px;
+  line-height: 1;
+  padding: 4px 10px;
+  min-width: 34px;
+}
 .log-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .log-title { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .log-title h2 { font-size: 15px; }
@@ -299,7 +323,8 @@ main {
   font-family: var(--mono);
   font-size: 12px;
   line-height: 1.45;
-  max-height: 65vh;
+  max-height: calc(100vh - 220px);
+  min-height: 160px;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -476,4 +501,6 @@ summary { cursor: pointer; color: var(--muted); font-size: 12px; }
   .app-grid { grid-template-columns: 1fr; }
   .app-tiles { grid-template-columns: 1fr; }
   .app-card { padding: 10px; }
+  .log-viewer { width: calc(100vw - 16px); max-height: calc(100vh - 16px); padding: 10px; }
+  .log-output { max-height: calc(100vh - 240px); }
 }
