@@ -191,13 +191,15 @@ restarting/exited containers, GitHub-busy vs local-busy mismatches, queued jobs
 exceeding online idle runners, configured apps with no pairs, and data-source errors.
 
 **Job logs:** in an app tab, click **View logs** next to an active job (or a pair's
-current job) to open a log panel. While the job is running the server reads the
+current job) to open a log panel. The **Latest run** section also lists that run's
+jobs (skipped jobs omitted) with **View logs** buttons, so completed output can be
+read locally instead of opening GitHub. While the job is running the server reads the
 runner's masked web-console log pages from `/home/runner/_diag/pages` — live output
 such as setup and test steps — via `GET /api/jobs/<app>/<job_id>/log`; the panel
 auto-refreshes every 2s with optional follow-tail. After the job completes (or if
 the runner is gone) it falls back to the GitHub Actions job log via `gh api`. Output
-is capped to the last 256 KiB and the panel links to the job on GitHub. (Steps whose
-own stdout is buffered may only appear once they flush or finish.)
+is capped to the last 256 KiB; GitHub links are kept for opening the job/run on
+GitHub. (Steps whose own stdout is buffered may only appear once they flush or finish.)
 
 **Archive tab (Linear tickets):** runs `script/archive_done_linear_tickets.rb` with
 form filters for team key(s), project name(s)/ID(s), closed states (Done / Canceled /

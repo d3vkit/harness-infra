@@ -52,10 +52,11 @@ jobs, and resource usage. Read its alert banner first:
 - **Data-source errors** — e.g. `gh` unauthenticated or Docker unavailable; the dashboard
   still renders whatever local data it could collect.
 - **Job output** — in an app tab, click **View logs** on an active/current job to open the
-  live log panel. It streams the runner's local log pages while the job runs (auto-refresh
-  every 2s, optional follow-tail) and falls back to the GitHub Actions job log after it
-  completes; output is capped to the last 256 KiB. Some steps buffer their own stdout, so
-  their output may appear later or at completion.
+  live log panel. The **Latest run** section lists its jobs with **View logs** buttons too,
+  so completed output is viewable locally. It streams the runner's local log pages while the
+  job runs (auto-refresh every 2s, optional follow-tail) and falls back to the GitHub
+  Actions job log after it completes; output is capped to the last 256 KiB. Some steps
+  buffer their own stdout, so their output may appear later or at completion.
 - **Archive tab** — runs the shared Linear archiver (`script/archive_done_linear_tickets.rb`)
   from the UI with scope/state/threshold filters. Always click **Dry run (preview)** first;
   **Archive…** becomes enabled only for a matching successful preview and asks for an inline

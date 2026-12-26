@@ -270,6 +270,11 @@ main {
 
 .app-panel { display: flex; flex-direction: column; gap: 12px; }
 
+.latest-run { display: flex; flex-direction: column; gap: 6px; }
+.run-jobs { border-top: 1px dashed var(--border); padding-top: 6px; }
+.run-jobs summary { margin-bottom: 4px; }
+.run-jobs .jobs-list { padding-left: 0; }
+
 .log-viewer {
   background: var(--surface);
   border: 1px solid var(--accent);
