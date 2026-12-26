@@ -37,8 +37,8 @@ starts without its files (VEN-1522/VEN-1523).
 
 - **Ownership:** a fresh named volume is root-owned (dind starts first and runs as root,
   and neither image has `/home/runner/_work`). `entrypoint.sh` chowns it to the `runner`
-  user before `config.sh`/checkout, and repairs any top-level entries dind created as
-  root while resolving a bind mount.
+  user before `config.sh`/checkout, then recursively scans the workspace without following
+  symlinks and chowns the tree again if any nested entry dind created as root remains.
 - **Cleanup:** at each ephemeral cycle start, `entrypoint.sh` removes stale top-level
   checkout dirs (anything other than the current `REPO_NAME` and runner-managed `_*` dirs)
   and clears `_work/_temp`; the current repo's warm checkout and `_tool`/`_actions` caches
@@ -48,10 +48,15 @@ starts without its files (VEN-1522/VEN-1523).
   (`<app>-runner-N`), so Compose namespaces each pair's volume as
   `<app>-runner-N_runner-work` (`kyra-runner-1_runner-work`, `kyra-runner-2_runner-work`,
   …). Pairs never share a workspace.
-- **Migration:** pairs created before this mount existed must be recreated — run
-  `bin/ci-runner <app> reset` (or `down` then `up`) for every replica. Old bogus empty
-  directories Docker created under `/home/runner/_work` in dind's container layer are
-  removed with the old container and, once the mount exists, shadowed by the volume.
+- **Migration:** this change needs both recreated pairs **and a rebuilt base image**:
+  `entrypoint.sh` is baked into `harness-runner:base`, so the new ownership repair only
+  exists after rebuilding. Do **not** use `SKIP_IMAGE_BUILD=1` for this migration — it
+  reuses an old image whose entrypoint never chowns `/home/runner/_work`. Recreate every
+  existing replica with `bin/ci-runner <app> reset N`, where `N` is the current replica
+  count (e.g. `reset 2` when scaled to two; the default is 1 or `CI_RUNNER_REPLICAS`), or
+  `down` then `up N`. Old bogus empty directories Docker created under
+  `/home/runner/_work` in dind's container layer are removed with the old container and,
+  once the mount exists, shadowed by the volume.
 
 ```
 ci-runner/

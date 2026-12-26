@@ -35,6 +35,8 @@ Environment:
                         rebuilding. Use when the base rebuild can't reach the registry
                         (flaky NAT on `FROM ubuntu:…`) but the prior image is still good:
                           SKIP_IMAGE_BUILD=1 bin/ci-runner <app> reset
+                        The workspace-volume migration (VEN-1523) requires a rebuild:
+                        do not use this if the image predates the updated entrypoint.
   CI_RUNNER_REPLICAS=N  Default pair count when N is omitted (apps/<app>.env may pin it;
                         kyra is pinned to 1 — an explicit N overrides the pin).
 
@@ -84,6 +86,8 @@ build_images() {
   # on `FROM ubuntu:…`) while the prior image is still valid.
   if [ "${SKIP_IMAGE_BUILD:-0}" = "1" ]; then
     echo "⏭️  SKIP_IMAGE_BUILD=1 — reusing existing ${RUNNER_IMAGE} (no rebuild)."
+    echo "⚠️  The shared runner-work mount (VEN-1523) requires the updated entrypoint baked" >&2
+    echo "   into harness-runner:base; an older image will not chown /home/runner/_work." >&2
     return 0
   fi
   echo "🔧 Building harness-runner:base + ${RUNNER_IMAGE}…"

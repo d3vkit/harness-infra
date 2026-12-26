@@ -84,22 +84,27 @@ WORK_DIR="/home/runner/_work"
 
 # The shared runner-work volume is initialized by dind, which starts first as root and has
 # no /home/runner/_work in its image, so a fresh volume is root-owned. Hand it to the
-# runner user before config.sh/checkout writes; likewise any top-level entry dind created
-# as root while resolving a bind mount.
+# runner user before config.sh/checkout writes; likewise any entry dind created as root
+# while resolving a bind mount, including nested paths inside the checkout.
 ensure_work_ownership() {
-  local uid gid entry
+  local uid gid non_owned
   uid="$(id -u)"
   gid="$(id -g)"
   [ -d "$WORK_DIR" ] || return 0
   if [ "$(stat -c '%u:%g' "$WORK_DIR")" != "${uid}:${gid}" ]; then
     scrub sudo chown "${uid}:${gid}" "$WORK_DIR"
   fi
-  for entry in "$WORK_DIR"/* "$WORK_DIR"/.[!.]* "$WORK_DIR"/..?*; do
-    [ -e "$entry" ] || [ -L "$entry" ] || continue
-    if [ "$(stat -c '%u' "$entry")" != "$uid" ]; then
-      scrub sudo chown -R "${uid}:${gid}" "$entry"
-    fi
-  done
+  # A recursive scan catches nested root-owned paths (e.g. a bind-mount source Docker
+  # created under _work/<repo>); quit at the first mismatch so the healthy path is one
+  # metadata walk. `find -P` / `chown -P` do not follow symlinks out of the workspace.
+  if ! non_owned="$(sudo find -P "$WORK_DIR" \( ! -uid "$uid" -o ! -gid "$gid" \) -print -quit)"; then
+    echo "⚠️  cycle cleanup: workspace ownership scan failed; continuing (ownership may be stale)." >&2
+    return 0
+  fi
+  if [ -n "$non_owned" ]; then
+    echo "🔧 Repairing non-runner-owned workspace entries (first: ${non_owned})…"
+    scrub sudo chown -R -P "${uid}:${gid}" "$WORK_DIR"
+  fi
 }
 
 # Keep the shared workspace bounded across ephemeral cycles: drop stale top-level checkout
