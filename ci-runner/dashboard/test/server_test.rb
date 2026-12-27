@@ -34,10 +34,11 @@ end
 
 class FakeActions
   attr_accessor :start_result, :cancel_result
-  attr_reader :started_payloads, :cancelled_ids, :details
+  attr_reader :started_payloads, :started_actions, :cancelled_ids, :details
 
   def initialize
     @started_payloads = []
+    @started_actions = []
     @cancelled_ids = []
     @details = {}
     @start_result = {
@@ -49,20 +50,25 @@ class FakeActions
     @cancel_result = { ok: true, run: { 'id' => 1, 'status' => 'canceled' } }
   end
 
-  def summary
-    { 'script' => 'script/archive_done_linear_tickets.rb', 'running' => false, 'current_run_id' => nil, 'runs' => [] }
+  def summary(action = 'archive')
+    {
+      'action' => action,
+      'script' => action == 'archive' ? 'script/archive_done_linear_tickets.rb' : 'ci-runner/bin/ci-runner',
+      'running' => false, 'current_run_id' => nil, 'runs' => []
+    }
   end
 
-  def start(payload)
+  def start(payload, action = 'archive')
     @started_payloads << payload
+    @started_actions << action
     @start_result
   end
 
-  def run_detail(id)
+  def run_detail(id, _action = nil)
     @details[id.to_s]
   end
 
-  def cancel(id)
+  def cancel(id, _action = nil)
     @cancelled_ids << id.to_s
     @cancel_result
   end
@@ -262,6 +268,81 @@ class ServerTest < Minitest::Test
     res = request(Net::HTTP::Post, '/api/actions/archive/runs', headers: headers, body: '{}')
     assert_equal 403, res[:status]
     assert_equal 0, @actions.started_payloads.length
+  end
+
+  def test_serves_runner_action_summary_and_rejects_unknown_action
+    res = get('/api/actions/runner')
+    assert_equal 200, res[:status]
+    data = JSON.parse(res[:body])
+    assert_equal 'runner', data['action']
+    assert_equal 'ci-runner/bin/ci-runner', data['script']
+    assert_equal true, data['actions_enabled']
+    assert_equal 404, get('/api/actions/bogus')[:status]
+    assert_equal 404, request(Net::HTTP::Post, '/api/actions/bogus/runs', headers: ACTION_HEADERS, body: '{}')[:status]
+  end
+
+  def test_runner_action_reset_requires_headers_and_routes_to_runner
+    post = Net::HTTP::Post
+    res = request(post, '/api/actions/runner/runs',
+                  headers: { 'Content-Type' => 'application/json' }, body: '{}')
+    assert_equal 403, res[:status]
+
+    payload = { 'app' => 'kyra', 'command' => 'reset', 'replicas' => 2, 'confirm' => true }
+    res = request(post, '/api/actions/runner/runs', headers: ACTION_HEADERS, body: JSON.generate(payload))
+    assert_equal 200, res[:status]
+    assert_equal ['runner'], @actions.started_actions
+    assert_equal payload, @actions.started_payloads.last
+  end
+
+  def test_runner_reset_and_down_refuse_busy_pairs_without_force
+    @snapshot['apps'] = [{
+      'app' => 'kyra',
+      'pairs' => [{
+        'index' => 1,
+        'runner_name' => 'kyra-mac-runner-1',
+        'lifecycle' => { 'state' => 'busy' },
+        'current_job' => { 'name' => 'test' }
+      }]
+    }]
+    post = Net::HTTP::Post
+    payload = { 'app' => 'kyra', 'command' => 'reset', 'replicas' => 1, 'confirm' => true }
+    res = request(post, '/api/actions/runner/runs', headers: ACTION_HEADERS, body: JSON.generate(payload))
+    assert_equal 409, res[:status]
+    assert_includes JSON.parse(res[:body])['error'], 'kyra-mac-runner-1'
+    assert_empty @actions.started_payloads
+
+    down = { 'app' => 'kyra', 'command' => 'down', 'confirm' => true }
+    res = request(post, '/api/actions/runner/runs', headers: ACTION_HEADERS, body: JSON.generate(down))
+    assert_equal 409, res[:status]
+    assert_empty @actions.started_payloads
+
+    forced = payload.merge('force' => true)
+    res = request(post, '/api/actions/runner/runs', headers: ACTION_HEADERS, body: JSON.generate(forced))
+    assert_equal 200, res[:status]
+    assert_equal 1, @actions.started_payloads.length
+
+    up = { 'app' => 'kyra', 'command' => 'up', 'replicas' => 2, 'confirm' => true }
+    res = request(post, '/api/actions/runner/runs', headers: ACTION_HEADERS, body: JSON.generate(up))
+    assert_equal 200, res[:status]
+    assert_equal 2, @actions.started_payloads.length
+  end
+
+  def test_runner_action_detail_cancel_and_validation_errors
+    @actions.details['7'] = { 'id' => 7, 'action' => 'runner', 'status' => 'running', 'output' => 'hi' }
+    res = get('/api/actions/runner/runs/7')
+    assert_equal 200, res[:status]
+    assert_equal 'running', JSON.parse(res[:body])['status']
+    assert_equal 404, get('/api/actions/runner/runs/999')[:status]
+
+    res = request(Net::HTTP::Post, '/api/actions/runner/runs/7/cancel', headers: ACTION_HEADERS, body: '{}')
+    assert_equal 200, res[:status]
+    assert_equal ['7'], @actions.cancelled_ids
+
+    @actions.start_result = { ok: false, error: 'confirm=true is required', status: 400 }
+    res = request(Net::HTTP::Post, '/api/actions/runner/runs', headers: ACTION_HEADERS,
+                  body: JSON.generate('app' => 'kyra', 'command' => 'down', 'confirm' => false))
+    assert_equal 400, res[:status]
+    assert_includes JSON.parse(res[:body])['error'], 'confirm=true'
   end
 
   def test_non_loopback_host_disables_actions

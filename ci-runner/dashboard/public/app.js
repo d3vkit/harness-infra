@@ -22,6 +22,13 @@
       pollTimer: null,
       lastPreview: null,
       confirmOpen: false
+    },
+    runner: {
+      loaded: false,
+      loading: false,
+      actionsEnabled: true,
+      runs: [],
+      modal: null
     }
   };
 
@@ -276,7 +283,8 @@
     );
   }
 
-  function renderPair(pair, appName) {
+  function renderPair(pair, app) {
+    const appName = app.app;
     const runner = pair.containers ? pair.containers.runner : null;
     const dind = pair.containers ? pair.containers.dind : null;
     const lifecycle = pair.lifecycle || {};
@@ -336,6 +344,18 @@
     }
 
     const recovery = pair.recovery || {};
+    const replicas = Math.max(1, (app.pairs || []).length);
+    const activeRun = activeRunnerRunFor(appName);
+    const runnerActionsBlocked = activeRun || state.runner.actionsEnabled === false;
+    const resetBtn = h('button', {
+      type: 'button',
+      class: 'small-btn',
+      disabled: runnerActionsBlocked ? 'disabled' : null,
+      title: 'Resets all ' + appName + ' pairs — runs bin/ci-runner ' + appName + ' reset ' + replicas
+    }, 'Reset runners…');
+    resetBtn.addEventListener('click', function () {
+      openRunnerAction(app, 'reset', replicas, resetBtn);
+    });
     const details = [];
     if (lifecycle.last_event || lifecycle.error) {
       details.push(h('details', null,
@@ -365,7 +385,7 @@
       recovery.reset || recovery.logs
         ? h('div', { class: 'recovery' },
             h('span', { text: 'Recovery:' }),
-            recovery.reset ? h('code', { text: recovery.reset }) : null,
+            resetBtn,
             recovery.logs ? h('code', { text: recovery.logs }) : null
           )
         : null,
@@ -425,6 +445,64 @@
     );
   }
 
+  function pairIsBusy(pair) {
+    const lifecycle = pair.lifecycle || {};
+    const github = pair.github || {};
+    return !!(pair.current_job || lifecycle.state === 'busy' || github.busy === true);
+  }
+
+  function runnerBusyPairs(app) {
+    return (app.pairs || []).filter(pairIsBusy).map(function (pair) {
+      return pair.runner_name || ('pair ' + pair.index);
+    });
+  }
+
+  function activeRunnerRunFor(appName) {
+    const runs = (state.runner && state.runner.runs) || [];
+    return runs.find(function (run) {
+      return run.status === 'running' && run.options && run.options.app === appName;
+    }) || null;
+  }
+
+  function renderRunnerActions(app) {
+    const pairs = app.pairs || [];
+    const replicas = Math.max(1, pairs.length);
+    const activeRun = activeRunnerRunFor(app.app);
+    const actionsEnabled = state.runner.actionsEnabled !== false;
+    const blocked = activeRun || !actionsEnabled;
+    const disabledByRun = blocked ? 'disabled' : null;
+    const resetBtn = h('button', { type: 'button', class: 'small-btn', disabled: disabledByRun }, 'Reset runners…');
+    resetBtn.addEventListener('click', function () { openRunnerAction(app, 'reset', replicas, resetBtn); });
+    const upBtn = h('button', { type: 'button', class: 'small-btn', disabled: disabledByRun }, 'Scale up…');
+    upBtn.addEventListener('click', function () { openRunnerAction(app, 'up', replicas, upBtn); });
+    const downBtn = h('button', {
+      type: 'button',
+      class: 'small-btn button-danger',
+      disabled: blocked || pairs.length === 0 ? 'disabled' : null
+    }, 'Bring down…');
+    downBtn.addEventListener('click', function () { openRunnerAction(app, 'down', null, downBtn); });
+    const nodes = [
+      h('span', { class: 'job-meta', text: 'Runner actions:' }),
+      resetBtn,
+      upBtn,
+      downBtn
+    ];
+    if (activeRun) {
+      const viewBtn = h('button', { type: 'button', class: 'small-btn' }, 'View running action #' + activeRun.id);
+      viewBtn.addEventListener('click', function () { reopenRunnerRun(activeRun, viewBtn); });
+      nodes.push(viewBtn);
+    }
+    if (!actionsEnabled) {
+      nodes.push(h('span', { class: 'field-hint', text: 'Actions are disabled unless the dashboard binds to localhost.' }));
+    } else {
+      const busy = runnerBusyPairs(app);
+      if (busy.length) {
+        nodes.push(h('span', { class: 'field-hint', text: 'Running job on ' + busy.join(', ') + ' — reset/down will ask to confirm killing it.' }));
+      }
+    }
+    return h('div', { class: 'runner-actions' }, nodes);
+  }
+
   function renderApp(app) {
     const classes = ['app-card', 'app-card-' + (app.health || 'ok')];
     if (!app.configured) classes.push('app-card-muted');
@@ -436,7 +514,7 @@
     ];
     const pairs = app.pairs || [];
     const pairSection = pairs.length
-      ? h('div', { class: 'pair-list' }, pairs.map(function (pair) { return renderPair(pair, app.app); }))
+      ? h('div', { class: 'pair-list' }, pairs.map(function (pair) { return renderPair(pair, app); }))
       : h('p', { class: 'empty-note', text: 'No runner pairs running.' });
 
     const githubErrors = app.github_errors || {};
@@ -461,6 +539,7 @@
       !app.configured
         ? h('p', { class: 'empty-note', text: 'No secret configured — GitHub checks skipped (stub or not onboarded).' })
         : null,
+      renderRunnerActions(app),
       pairSection,
       renderJobList('Active jobs', app.active_jobs, app.app, true),
       renderJobList('Queued jobs', app.queued_jobs),
@@ -541,39 +620,57 @@
     ];
   }
 
+  function tabButton(tab, activeTab) {
+    const selected = tab.type === activeTab.type;
+    const button = h('button', {
+      type: 'button',
+      class: 'tab' + (selected ? ' tab-active' : ''),
+      id: 'tab-' + tab.type,
+      'aria-controls': tab.type === 'archive' ? 'archive-panel' : 'tab-panel',
+      'aria-current': selected ? 'page' : null
+    }, h('span', { text: tab.label }));
+    button.addEventListener('click', function () { selectTab({ type: tab.type }); });
+    return button;
+  }
+
   function renderTabs(apps, activeTab) {
-    const tabs = [{ type: 'overview', label: 'Overview' }]
-      .concat(apps.map(function (app) {
-        return { type: 'app', app: app.app, label: app.app, health: app.health };
-      }))
-      .concat([{ type: 'archive', label: 'Archive' }]);
-    const buttons = tabs.map(function (tab) {
-      const selected = tab.type === activeTab.type &&
-        (tab.type !== 'app' || tab.app === activeTab.app);
-      const idSuffix = tab.type === 'app' ? 'app-' + tab.app : tab.type;
-      const id = 'tab-' + idSuffix.replace(/[^A-Za-z0-9_-]/g, '-');
-      const children = [];
-      if (tab.type === 'app') {
-        children.push(h('span', {
-          class: 'tab-dot tab-dot-' + (tab.health || 'ok'),
-          'aria-hidden': 'true'
-        }));
-      }
-      children.push(h('span', { text: tab.label }));
-      const button = h('button', {
-        type: 'button',
-        class: 'tab' + (selected ? ' tab-active' : ''),
-        role: 'tab',
-        id: id,
-        'aria-selected': selected ? 'true' : 'false',
-        'aria-controls': tab.type === 'archive' ? 'archive-panel' : 'tab-panel',
-        tabindex: selected ? '0' : '-1'
-      }, children);
-      button.addEventListener('click', function () {
-        selectTab(tab.type === 'app' ? { type: 'app', app: tab.app } : { type: tab.type });
-      });
-      return button;
+    const nav = document.getElementById('tabs');
+    if (!nav) return;
+    const signature = JSON.stringify({
+      apps: apps.map(function (app) { return [app.app, app.health || 'ok']; }),
+      active: activeTab.type === 'app' ? ['app', activeTab.app] : [activeTab.type]
     });
+    // Avoid rebuilding the nav every status poll: replacing the select while the
+    // user has its menu open would close it. Rebuild only when apps/health/active change.
+    if (nav.getAttribute('data-signature') === signature) return;
+    nav.setAttribute('data-signature', signature);
+
+    const overview = tabButton({ type: 'overview', label: 'Overview' }, activeTab);
+    const archive = tabButton({ type: 'archive', label: 'Archive' }, activeTab);
+    const activeApp = activeTab.type === 'app'
+      ? apps.find(function (app) { return app.app === activeTab.app; })
+      : null;
+    const select = h('select', {
+      id: 'app-select',
+      class: 'app-select',
+      'aria-label': 'Choose project'
+    });
+    const placeholder = h('option', { value: '', text: 'Select a project…' });
+    placeholder.disabled = true;
+    select.appendChild(placeholder);
+    apps.forEach(function (app) {
+      const label = app.app + (app.health && app.health !== 'ok' ? ' — ' + app.health : '');
+      select.appendChild(h('option', { value: app.app, text: label }));
+    });
+    select.value = activeApp ? activeApp.app : '';
+    select.addEventListener('change', function () {
+      if (select.value) selectTab({ type: 'app', app: select.value });
+    });
+    const projectSelect = h('label', { class: 'project-select' },
+      h('span', { id: 'project-select-label', class: 'project-select-label', text: 'Project' }),
+      select
+    );
+    const buttons = [overview, archive];
     buttons.forEach(function (button, index) {
       button.addEventListener('keydown', function (event) {
         let nextIndex = null;
@@ -588,17 +685,13 @@
         }
       });
     });
-    const nav = document.getElementById('tabs');
-    if (nav) {
-      nav.replaceChildren();
-      append(nav, buttons);
-    }
+    nav.replaceChildren();
+    append(nav, [overview, projectSelect, archive]);
     const panel = document.getElementById('tab-panel');
     if (panel) {
-      const activeButton = buttons.find(function (button) {
-        return button.getAttribute('aria-selected') === 'true';
-      });
-      if (activeButton) panel.setAttribute('aria-labelledby', activeButton.id);
+      if (activeTab.type === 'app') panel.setAttribute('aria-labelledby', 'project-select-label');
+      else if (activeTab.type === 'archive') panel.setAttribute('aria-labelledby', 'tab-archive');
+      else panel.setAttribute('aria-labelledby', 'tab-overview');
     }
   }
 
@@ -622,6 +715,10 @@
     if (state.logViewer && (active.type !== 'app' || active.app !== state.logViewer.app)) {
       closeJobLog();
     }
+    if (state.runner.modal && state.runner.modal.app &&
+        (active.type !== 'app' || active.app !== state.runner.modal.app.app)) {
+      closeRunnerAction(false);
+    }
     if (staleBanner) {
       if (safeData.stale || safeData.last_error) {
         staleBanner.hidden = false;
@@ -644,6 +741,7 @@
       if (archivePanel) archivePanel.hidden = true;
       if (tabPanel) tabPanel.hidden = false;
       if (active.type === 'app' && app) {
+        ensureRunnerLoaded();
         replace('tab-panel', renderAppTab(safeData, app));
       } else if (active.type === 'app') {
         replace('tab-panel', [h('p', { class: 'empty-note', text: 'Loading ' + active.app + '…' })]);
@@ -747,6 +845,7 @@
 
   function openJobLog(appName, job, trigger) {
     closeJobLog();
+    if (state.runner.modal) closeRunnerAction(false);
     const viewer = {
       app: appName,
       job: job,
@@ -1352,6 +1451,503 @@
     updateArchiveFormState();
   }
 
+  function runnerEl(id) {
+    return document.getElementById(id);
+  }
+
+  function runnerActionLabels(command) {
+    return { reset: 'Reset runners', up: 'Scale up runners', down: 'Bring down runners' }[command] || ('Runner ' + command);
+  }
+
+  function runnerCommandString(appName, command, replicas) {
+    const parts = ['bin/ci-runner', appName, command];
+    if ((command === 'reset' || command === 'up') && replicas !== null && replicas !== undefined && replicas !== '') {
+      parts.push(String(replicas));
+    }
+    return parts.join(' ');
+  }
+
+  function runnerReplicasValue() {
+    const input = runnerEl('action-replicas');
+    if (!input) return null;
+    const raw = String(input.value || '').trim();
+    if (raw === '') return null;
+    const n = Number(raw);
+    return Number.isInteger(n) ? n : null;
+  }
+
+  function showRunnerError(message) {
+    const box = runnerEl('action-error');
+    if (!box) return;
+    if (!message) {
+      box.hidden = true;
+      box.textContent = '';
+      return;
+    }
+    box.hidden = false;
+    box.textContent = message;
+  }
+
+  function showRunnerConfirmError(message) {
+    const box = runnerEl('action-confirm-error');
+    if (!box) return;
+    if (!message) {
+      box.hidden = true;
+      box.textContent = '';
+      return;
+    }
+    box.hidden = false;
+    box.textContent = message;
+  }
+
+  function setRunnerStatus(text, tone) {
+    const el = runnerEl('action-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'pill' + (tone ? ' pill-' + tone : '');
+  }
+
+  function updateRunnerConfirmState() {
+    const modal = state.runner.modal;
+    if (!modal) return;
+    const app = modal.app;
+    const command = modal.command;
+    const replicasWrap = runnerEl('action-replicas-wrap');
+    const forceWrap = runnerEl('action-force-wrap');
+    const forceInput = runnerEl('action-force');
+    const yes = runnerEl('action-confirm-yes');
+    if (replicasWrap) replicasWrap.hidden = !(command === 'reset' || command === 'up');
+    if (forceWrap) forceWrap.hidden = modal.busyPairs.length === 0;
+    const replicas = (command === 'reset' || command === 'up') ? runnerReplicasValue() : null;
+    const replicasValid = command === 'down' || (replicas !== null && replicas >= 1 && replicas <= 20);
+    const busyUnforced = modal.busyPairs.length > 0 && !(forceInput && forceInput.checked);
+    if (yes) yes.disabled = !replicasValid || busyUnforced;
+    const cmdEl = runnerEl('action-confirm-command');
+    if (cmdEl) cmdEl.textContent = runnerCommandString(app.app, command, replicasValid ? replicas : null);
+    const textEl = runnerEl('action-confirm-text');
+    if (textEl) {
+      const n = replicas !== null ? replicas : '?';
+      let text;
+      if (command === 'reset') {
+        text = 'Stops all ' + app.app + ' runner pairs, clears stale GitHub registrations, then starts ' + n +
+          ' fresh pair(s). Builds images first if needed. This resets every pair for the app, not just one.';
+      } else if (command === 'up') {
+        text = 'Builds images if needed and starts ' + n + ' pair(s) for ' + app.app + '.';
+      } else {
+        text = 'Stops and removes all ' + app.app + ' runner pairs. Any running job is terminated.';
+      }
+      if (modal.busyPairs.length) {
+        text += ' Running job(s) detected on ' + modal.busyPairs.join(', ') +
+          ' — check Force to confirm terminating them.';
+      }
+      if (!replicasValid) text += ' Enter a replica count from 1 to 20.';
+      textEl.textContent = text;
+    }
+  }
+
+  function trapRunnerModalFocus(event) {
+    const section = runnerEl('action-viewer');
+    if (!section) return;
+    const focusables = Array.prototype.slice.call(
+      section.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+    ).filter(function (el) {
+      return !el.disabled && !el.hidden && !el.closest('[hidden]');
+    });
+    if (focusables.length === 0) {
+      event.preventDefault();
+      section.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!section.contains(document.activeElement)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  function clearRunnerPoll() {
+    const modal = state.runner.modal;
+    if (modal && modal.timer) {
+      clearTimeout(modal.timer);
+      modal.timer = null;
+    }
+  }
+
+  function closeRunnerAction(restoreFocus) {
+    clearRunnerPoll();
+    const modal = state.runner.modal;
+    state.runner.modal = null;
+    const section = runnerEl('action-viewer');
+    if (section) section.hidden = true;
+    const backdrop = runnerEl('action-backdrop');
+    if (backdrop) backdrop.hidden = true;
+    if (!state.logViewer) document.body.classList.remove('modal-open');
+    const output = runnerEl('action-output');
+    if (output) output.textContent = '';
+    const footer = runnerEl('action-footer');
+    if (footer) footer.replaceChildren();
+    showRunnerError('');
+    showRunnerConfirmError('');
+    const confirm = runnerEl('action-confirm');
+    if (confirm) confirm.hidden = true;
+    const outputWrap = runnerEl('action-output-wrap');
+    if (outputWrap) outputWrap.hidden = true;
+    const cancelBtn = runnerEl('action-cancel');
+    if (cancelBtn) cancelBtn.hidden = true;
+    setRunnerStatus('Idle', '');
+    if (restoreFocus !== false && modal && modal.returnFocus && typeof modal.returnFocus.focus === 'function') {
+      try {
+        modal.returnFocus.focus({ preventScroll: true });
+      } catch (err) {
+        modal.returnFocus.focus();
+      }
+    }
+  }
+
+  function openRunnerAction(app, command, replicas, trigger) {
+    if (state.logViewer) closeJobLog();
+    closeRunnerAction(false);
+    const modal = {
+      app: app,
+      command: command,
+      replicas: replicas,
+      busyPairs: runnerBusyPairs(app),
+      run: null,
+      timer: null,
+      returnFocus: trigger || document.activeElement
+    };
+    state.runner.modal = modal;
+    const section = runnerEl('action-viewer');
+    if (!section) return;
+    const backdrop = runnerEl('action-backdrop');
+    if (backdrop) backdrop.hidden = false;
+    section.hidden = false;
+    document.body.classList.add('modal-open');
+    const title = runnerEl('action-title');
+    if (title) title.textContent = runnerActionLabels(command) + ': ' + app.app;
+    const meta = runnerEl('action-meta');
+    if (meta) {
+      meta.replaceChildren();
+      const parts = [app.app];
+      if (app.repo) parts.push(app.repo);
+      const pairCount = (app.pairs || []).length;
+      parts.push(pairCount + ' pair' + (pairCount === 1 ? '' : 's') + ' running');
+      meta.appendChild(h('span', { text: parts.join(' · ') }));
+    }
+    const replicasInput = runnerEl('action-replicas');
+    if (replicasInput) {
+      replicasInput.value = replicas !== null && replicas !== undefined ? String(replicas) : '1';
+    }
+    const forceInput = runnerEl('action-force');
+    if (forceInput) forceInput.checked = false;
+    const confirm = runnerEl('action-confirm');
+    if (confirm) confirm.hidden = false;
+    const outputWrap = runnerEl('action-output-wrap');
+    if (outputWrap) outputWrap.hidden = true;
+    const cancelBtn = runnerEl('action-cancel');
+    if (cancelBtn) cancelBtn.hidden = true;
+    const output = runnerEl('action-output');
+    if (output) output.textContent = '';
+    const footer = runnerEl('action-footer');
+    if (footer) footer.replaceChildren();
+    showRunnerError('');
+    showRunnerConfirmError('');
+    setRunnerStatus('Confirm', '');
+    updateRunnerConfirmState();
+    if (section.focus) {
+      try {
+        section.focus({ preventScroll: true });
+      } catch (err) {
+        section.focus();
+      }
+    }
+  }
+
+  function reopenRunnerRun(run, trigger) {
+    if (state.logViewer) closeJobLog();
+    closeRunnerAction(false);
+    const appName = run.options ? run.options.app : '';
+    const appData = state.data
+      ? (state.data.apps || []).find(function (a) { return a.app === appName; })
+      : null;
+    const modal = {
+      app: appData || { app: appName, pairs: [] },
+      command: run.options ? run.options.command : 'runner',
+      replicas: run.options ? run.options.replicas : null,
+      busyPairs: appData ? runnerBusyPairs(appData) : [],
+      run: run,
+      timer: null,
+      returnFocus: trigger || document.activeElement
+    };
+    state.runner.modal = modal;
+    const section = runnerEl('action-viewer');
+    if (!section) return;
+    const backdrop = runnerEl('action-backdrop');
+    if (backdrop) backdrop.hidden = false;
+    section.hidden = false;
+    document.body.classList.add('modal-open');
+    const confirm = runnerEl('action-confirm');
+    if (confirm) confirm.hidden = true;
+    const outputWrap = runnerEl('action-output-wrap');
+    if (outputWrap) outputWrap.hidden = false;
+    const title = runnerEl('action-title');
+    if (title) title.textContent = 'Action #' + run.id + ' · ' + runnerActionLabels(modal.command) + ': ' + appName;
+    displayRunnerRun(run);
+    if (run.status === 'running') pollRunnerRun(run.id);
+  }
+
+  function postRunnerAction(path, payload) {
+    return fetch(path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Runner-Dashboard-Action': '1'
+      },
+      body: JSON.stringify(payload || {})
+    }).then(function (response) {
+      return response.json().catch(function () { return {}; }).then(function (data) {
+        if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+        return data;
+      });
+    });
+  }
+
+  function submitRunnerAction() {
+    const modal = state.runner.modal;
+    if (!modal) return;
+    const command = modal.command;
+    const replicas = (command === 'reset' || command === 'up') ? runnerReplicasValue() : null;
+    if ((command === 'reset' || command === 'up') && (replicas === null || replicas < 1 || replicas > 20)) {
+      updateRunnerConfirmState();
+      return;
+    }
+    const forceInput = runnerEl('action-force');
+    const payload = {
+      app: modal.app.app,
+      command: command,
+      confirm: true
+    };
+    if (command === 'reset' || command === 'up') payload.replicas = replicas;
+    if (forceInput && forceInput.checked) payload.force = true;
+    showRunnerConfirmError('');
+    const yes = runnerEl('action-confirm-yes');
+    if (yes) yes.disabled = true;
+    setRunnerStatus('Starting…', 'busy');
+    postRunnerAction('/api/actions/runner/runs', payload)
+      .then(function (run) {
+        modal.run = run;
+        const confirm = runnerEl('action-confirm');
+        if (confirm) confirm.hidden = true;
+        const outputWrap = runnerEl('action-output-wrap');
+        if (outputWrap) outputWrap.hidden = false;
+        displayRunnerRun(run);
+        pollRunnerRun(run.id);
+        fetchRunnerSummary();
+        renderDashboard(state.data);
+      })
+      .catch(function (err) {
+        setRunnerStatus('Error', 'critical');
+        showRunnerConfirmError('Could not start action: ' + (err && err.message ? err.message : String(err)));
+        updateRunnerConfirmState();
+      });
+  }
+
+  function runnerModeLabel(run) {
+    const command = run.options && run.options.command;
+    const labels = { reset: 'Reset runners', up: 'Scale up runners', down: 'Bring down runners' };
+    if (labels[command]) return labels[command];
+    if (run.mode === 'dry-run') return 'Dry run preview';
+    if (run.mode) return String(run.mode);
+    return 'Runner action';
+  }
+
+  function runnerOptionsSummary(options) {
+    if (!options) return '';
+    const parts = [];
+    if (options.app) parts.push(String(options.app));
+    if (options.command) {
+      let command = 'bin/ci-runner ' + options.app + ' ' + options.command;
+      if ((options.command === 'reset' || options.command === 'up') &&
+          options.replicas !== null && options.replicas !== undefined) {
+        command += ' ' + options.replicas;
+      }
+      parts.push(command);
+    }
+    if (options.force) parts.push('force');
+    return parts.join(' · ');
+  }
+
+  function displayRunnerRun(run) {
+    if (!run) return;
+    const title = runnerEl('action-title');
+    if (title) title.textContent = 'Action #' + run.id + ' · ' + runnerModeLabel(run);
+    const meta = runnerEl('action-meta');
+    if (meta) {
+      meta.replaceChildren();
+      const parts = [];
+      if (run.started_at) parts.push('started ' + relativeTime(run.started_at));
+      const summary = runnerOptionsSummary(run.options);
+      if (summary) parts.push(summary);
+      meta.appendChild(h('span', { text: parts.join(' · ') }));
+      if (run.command) meta.appendChild(h('div', { class: 'log-event', text: run.command }));
+    }
+    const statusEl = runnerEl('action-status');
+    if (statusEl) {
+      const labels = { running: 'Running…', succeeded: 'Succeeded', failed: 'Failed', canceled: 'Canceled' };
+      const tones = { running: 'busy', succeeded: 'ok', failed: 'critical', canceled: 'warning' };
+      statusEl.textContent = labels[run.status] || run.status;
+      statusEl.className = 'pill' + (tones[run.status] ? ' pill-' + tones[run.status] : '');
+    }
+    const output = runnerEl('action-output');
+    const follow = runnerEl('action-follow');
+    if (output) {
+      const previousScroll = output.scrollTop;
+      const following = follow ? follow.checked : true;
+      output.textContent = run.output || '';
+      if (following) output.scrollTop = output.scrollHeight;
+      else output.scrollTop = previousScroll;
+    }
+    const footer = runnerEl('action-footer');
+    if (footer) {
+      footer.replaceChildren();
+      const bits = [];
+      if (run.exit_code !== null && run.exit_code !== undefined) bits.push('Exit code: ' + run.exit_code);
+      if (run.started_at && run.finished_at) {
+        const seconds = Math.max(0, Math.round((new Date(run.finished_at) - new Date(run.started_at)) / 1000));
+        bits.push('Duration: ' + formatDuration(seconds));
+      }
+      bits.push('Size: ' + formatBytes(run.bytes || 0));
+      if (run.truncated) bits.push('Showing last ' + formatBytes(256 * 1024) + ' only');
+      if (run.canceled) bits.push('Canceled');
+      if (run.timed_out) bits.push('Timed out');
+      if (run.finished_at) bits.push('Finished ' + relativeTime(run.finished_at));
+      if (run.error) bits.push('Error: ' + run.error);
+      bits.forEach(function (text) { footer.appendChild(h('span', { text: text })); });
+    }
+    const cancelBtn = runnerEl('action-cancel');
+    if (cancelBtn) cancelBtn.hidden = run.status !== 'running';
+    const errorBox = runnerEl('action-error');
+    if (errorBox) {
+      if (run.status === 'failed' && run.error) {
+        errorBox.hidden = false;
+        errorBox.textContent = 'Action failed: ' + run.error;
+      } else {
+        errorBox.hidden = true;
+        errorBox.textContent = '';
+      }
+    }
+  }
+
+  function pollRunnerRun(id) {
+    const modal = state.runner.modal;
+    if (!modal) return;
+    if (modal.timer) {
+      clearTimeout(modal.timer);
+      modal.timer = null;
+    }
+    const tick = function () {
+      if (state.runner.modal !== modal) return;
+      modal.timer = null;
+      fetch('/api/actions/runner/runs/' + encodeURIComponent(id), { cache: 'no-store' })
+        .then(function (response) {
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return response.json();
+        })
+        .then(function (run) {
+          if (state.runner.modal !== modal) return;
+          modal.run = run;
+          displayRunnerRun(run);
+          if (run.status === 'running') {
+            modal.timer = setTimeout(tick, 1000);
+          } else {
+            fetchRunnerSummary();
+            renderDashboard(state.data);
+          }
+        })
+        .catch(function () {
+          if (state.runner.modal === modal) {
+            modal.timer = setTimeout(tick, 2000);
+          }
+        });
+    };
+    tick();
+  }
+
+  function fetchRunnerSummary() {
+    const runner = state.runner;
+    if (runner.loading) return;
+    runner.loading = true;
+    fetch('/api/actions/runner', { cache: 'no-store' })
+      .then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.json();
+      })
+      .then(function (data) {
+        runner.loading = false;
+        runner.actionsEnabled = data.actions_enabled !== false;
+        runner.runs = data.runs || [];
+        if (state.activeTab && state.activeTab.type === 'app') {
+          renderDashboard(state.data);
+        }
+      })
+      .catch(function () {
+        runner.loading = false;
+      });
+  }
+
+  function ensureRunnerLoaded() {
+    if (!state.runner.loaded) {
+      state.runner.loaded = true;
+      fetchRunnerSummary();
+    }
+  }
+
+  function initRunnerPanel() {
+    ['action-replicas', 'action-force'].forEach(function (id) {
+      const el = runnerEl(id);
+      if (el) el.addEventListener('input', updateRunnerConfirmState);
+      if (el) el.addEventListener('change', updateRunnerConfirmState);
+    });
+    const yes = runnerEl('action-confirm-yes');
+    if (yes) yes.addEventListener('click', submitRunnerAction);
+    const no = runnerEl('action-confirm-no');
+    if (no) no.addEventListener('click', function () { closeRunnerAction(true); });
+    const closeBtn = runnerEl('action-close');
+    if (closeBtn) closeBtn.addEventListener('click', function () { closeRunnerAction(true); });
+    const backdrop = runnerEl('action-backdrop');
+    if (backdrop) backdrop.addEventListener('click', function () { closeRunnerAction(true); });
+    const cancelBtn = runnerEl('action-cancel');
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', function () {
+        const modal = state.runner.modal;
+        const run = modal && modal.run;
+        if (!run) return;
+        postRunnerAction('/api/actions/runner/runs/' + encodeURIComponent(run.id) + '/cancel', {})
+          .catch(function (err) {
+            showRunnerError('Could not cancel run: ' + (err && err.message ? err.message : String(err)));
+          });
+      });
+    }
+    const follow = runnerEl('action-follow');
+    if (follow) {
+      follow.addEventListener('change', function () {
+        if (follow.checked) {
+          const output = runnerEl('action-output');
+          if (output) output.scrollTop = output.scrollHeight;
+        }
+      });
+    }
+  }
+
   function setRefreshStatus(text, tone) {
     const el = document.getElementById('refresh-status');
     if (!el) return;
@@ -1442,15 +2038,26 @@
       });
     }
     document.addEventListener('keydown', function (event) {
-      if (!state.logViewer) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        closeJobLog();
-      } else if (event.key === 'Tab') {
-        trapLogModalFocus(event);
+      if (state.logViewer) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeJobLog();
+        } else if (event.key === 'Tab') {
+          trapLogModalFocus(event);
+        }
+        return;
+      }
+      if (state.runner.modal) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeRunnerAction(true);
+        } else if (event.key === 'Tab') {
+          trapRunnerModalFocus(event);
+        }
       }
     });
     initArchivePanel();
+    initRunnerPanel();
     const skipLink = document.querySelector('.skip-link');
     if (skipLink) {
       skipLink.addEventListener('click', function (event) {

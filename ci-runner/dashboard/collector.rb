@@ -659,6 +659,13 @@ module RunnerDashboard
 
       active_jobs = github['runs'] ? github['runs']['active_jobs'] : []
       queued_jobs = github['runs'] ? github['runs']['queued_jobs'] : []
+      # `reset N` recreates every pair for the app at N, so its recovery hint
+      # must show the app's current pair count, not the individual pair index.
+      pairs.each do |pair|
+        recovery = pair['recovery']
+        recovery['reset'] = "bin/ci-runner #{app['app']} reset #{pairs.length}" if recovery
+      end
+
       # Attach current job details from GitHub (matched by runner name) or fall back to the local log.
       pairs.each do |pair|
         matched = active_jobs.find { |job| job['runner_name'] == pair['runner_name'] }

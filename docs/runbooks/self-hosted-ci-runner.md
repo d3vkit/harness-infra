@@ -36,7 +36,7 @@ cp apps/secret.env.example apps/<app>.secret.env   # set GITHUB_PAT (Administrat
 bin/ci-runner <app> up 2                            # 2 parallel pairs
 bin/ci-runner <app> status | logs [i] | down
 bin/ci-runner <app> reset 2                         # clean recovery: down → clear registrations → up
-bin/runner-dashboard                               # read-only web view of all apps at http://127.0.0.1:8787/
+bin/runner-dashboard                               # web dashboard for all apps at http://127.0.0.1:8787/
 ```
 
 `reset` recovers runners stuck after a restart/cutover (same-name GitHub
@@ -74,6 +74,13 @@ jobs, and resource usage. Read its alert banner first:
   follow-tail) and falls back to the GitHub Actions job log after it completes; output is
   capped to the last 256 KiB. Some steps buffer their own stdout, so their output may appear
   later or at completion.
+- **Runner actions** — in an app tab, **Reset runners…**, **Scale up…**, and **Bring
+  down…** run `bin/ci-runner <app> reset <N>`, `up <N>`, or `down` after a confirmation
+  dialog that shows the exact command (and prefills the current pair count). A pair's
+  recovery row also has a **Reset runners…** button. `reset`/`down` terminate running
+  jobs: if a pair is busy the dialog requires checking **Force** (and the server rejects
+  the request without `force: true`). Output streams live, and one runner action can run
+  per app at a time. Actions require the dashboard to bind localhost.
 - **Archive tab** — runs the shared Linear archiver (`script/archive_done_linear_tickets.rb`)
   from the UI with scope/state/threshold filters. Always click **Dry run (preview)** first;
   **Archive…** becomes enabled only for a matching successful preview and asks for an inline

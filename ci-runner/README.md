@@ -179,7 +179,7 @@ The app's `ci.yml` jobs must target the app's labels, e.g.
 configured app and its runner pairs at once — Docker containers, dind health, the
 local runner lifecycle, GitHub registrations, active/queued self-hosted jobs, and
 live CPU/memory usage — plus an **Archive** tab for the shared Linear ticket
-archiver:
+archiver and per-app runner recovery actions:
 
 ```bash
 cd ci-runner
@@ -189,18 +189,17 @@ bin/runner-dashboard --interval 30    # slower background poll (default 15s)
 bin/runner-dashboard --once           # one JSON snapshot to stdout, then exit
 ```
 
-The status tabs are **read-only** (no buttons that change runners — recovery
-commands are shown to copy). The **Archive** tab is the one action surface: it runs
-`script/archive_done_linear_tickets.rb` through validated argv (no shell), and
-actions are disabled unless the server binds loopback and receives a same-origin
-JSON `POST` with the `X-Runner-Dashboard-Action: 1` header. It binds `127.0.0.1` by
-default and never puts PATs, Linear keys, or other secrets in the page or JSON.
+The **Archive** tab and each app tab's **Runner actions** are the action surfaces.
+All actions run validated argv (no shell), and are disabled unless the server binds
+loopback and receives a same-origin JSON `POST` with the
+`X-Runner-Dashboard-Action: 1` header. It binds `127.0.0.1` by default and never puts
+PATs, Linear keys, or other secrets in the page or JSON.
 
-The UI has an **Overview** tab (summary, alerts, and app status tiles), **one tab
-per app** (deep-linkable via `#/app/<app>`), and an **Archive** tab (`#/archive`).
-Status auto-refreshes every 5s from `/api/status`; the background poller refreshes
-the snapshot every `--interval` seconds and keeps the previous snapshot (marked
-stale) if collection fails.
+The UI has an **Overview** tab (summary, alerts, and app status tiles), a **Project**
+drop-down that selects each app (deep-linkable via `#/app/<app>`), and an **Archive**
+tab (`#/archive`). Status auto-refreshes every 5s from `/api/status`; the background
+poller refreshes the snapshot every `--interval` seconds and keeps the previous
+snapshot (marked stale) if collection fails.
 
 Data sources and requirements:
 
@@ -245,6 +244,17 @@ and cancel support. Endpoints: `GET /api/actions/archive`,
 `POST /api/actions/archive/runs/<id>/cancel`. `LINEAR_API_KEY` is read from the
 server's environment or, if absent, the archiver asks your login shell for it — set
 `SHELL` in a LaunchAgent environment if you rely on `~/.zshrc` (e.g. `SHELL=/bin/zsh`).
+
+**Runner actions (app tabs):** each app tab has **Reset runners…**, **Scale up…**, and
+**Bring down…** controls, plus a **Reset runners…** button in each pair's recovery row.
+They run `bin/ci-runner <app> reset <N>`, `up <N>`, or `down` in the background with
+live output (redacted, capped to the last 256 KiB), cancel support, and one in-flight
+runner action per app. The confirm dialog shows the exact command and prefills `N` with
+the app's current pair count; you can change it (1–20). `reset` and `down` stop running
+jobs: if any pair for the app is busy the server rejects them with 409 unless
+`force: true`, and the dialog requires checking **Force** to confirm terminating the
+job. Endpoints: `GET /api/actions/runner`, `POST /api/actions/runner/runs`,
+`GET /api/actions/runner/runs/<id>`, `POST /api/actions/runner/runs/<id>/cancel`.
 
 ## Add an app
 

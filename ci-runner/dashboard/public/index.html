@@ -22,7 +22,7 @@
 
   <main id="content">
     <div id="stale-banner" class="banner banner-critical" role="alert" hidden></div>
-    <nav id="tabs" class="tabs" role="tablist" aria-label="Dashboard views"></nav>
+    <nav id="tabs" class="tabs" aria-label="Dashboard views"></nav>
     <div id="log-backdrop" class="modal-backdrop" hidden></div>
     <section id="log-viewer" class="log-viewer" role="dialog" aria-modal="true" aria-labelledby="log-title" tabindex="-1" hidden>
       <div class="log-head">
@@ -42,8 +42,45 @@
       <pre id="log-output" class="log-output" tabindex="0"></pre>
       <div id="log-footer" class="log-footer"></div>
     </section>
-    <div id="tab-panel" class="tab-panel" role="tabpanel" tabindex="0"></div>
-    <section id="archive-panel" class="archive-panel" role="tabpanel" aria-labelledby="tab-archive" hidden>
+    <div id="action-backdrop" class="modal-backdrop" hidden></div>
+    <section id="action-viewer" class="log-viewer" role="dialog" aria-modal="true" aria-labelledby="action-title" tabindex="-1" hidden>
+      <div class="log-head">
+        <div class="log-title">
+          <h2 id="action-title">Runner action</h2>
+          <div id="action-meta" class="job-meta"></div>
+        </div>
+        <div class="controls">
+          <span id="action-status" class="pill" role="status" aria-live="polite">Idle</span>
+          <label class="check"><input type="checkbox" id="action-follow" checked> Follow output</label>
+          <button id="action-cancel" type="button" hidden>Cancel run</button>
+          <button id="action-close" type="button" class="modal-close" aria-label="Close runner action" title="Close">&times;</button>
+        </div>
+      </div>
+      <div id="action-error" class="banner banner-warning" role="alert" hidden></div>
+      <div id="action-confirm" class="confirm-box" role="alertdialog" aria-labelledby="action-confirm-title" hidden>
+        <h3 id="action-confirm-title">Confirm runner action</h3>
+        <p id="action-confirm-text"></p>
+        <label class="field" id="action-replicas-wrap" hidden>
+          <span>Runner pairs (replicas)</span>
+          <input id="action-replicas" type="number" min="1" max="20" step="1" value="1">
+        </label>
+        <pre id="action-confirm-command" class="confirm-command"></pre>
+        <label class="check" id="action-force-wrap" hidden>
+          <input id="action-force" type="checkbox"> Force — terminate the running job
+        </label>
+        <div id="action-confirm-error" class="form-error" role="alert" hidden></div>
+        <div class="controls">
+          <button id="action-confirm-yes" type="button" class="button-danger">Confirm</button>
+          <button id="action-confirm-no" type="button">Cancel</button>
+        </div>
+      </div>
+      <div id="action-output-wrap" hidden>
+        <pre id="action-output" class="log-output" tabindex="0"></pre>
+        <div id="action-footer" class="log-footer"></div>
+      </div>
+    </section>
+    <div id="tab-panel" class="tab-panel" role="region" aria-label="Dashboard view" tabindex="0"></div>
+    <section id="archive-panel" class="archive-panel" role="region" aria-labelledby="tab-archive" hidden>
       <div class="archive-card">
         <div class="archive-head">
           <div class="archive-intro">
