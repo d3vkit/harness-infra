@@ -28,7 +28,7 @@
     "tags": ["workflow", "universal"]
   },
   {
-    "description": "Never commit directly to `main` or develop on it. All work happens on feature branches; agent worktree branches merge into the feature branch first. An agent (including AI agents) must merge the feature branch (or its reviewed PR) into `main` automatically once the gate passes — an Opus agent reviewed the ticket and signed off, no open questions or issues remain for the user, and CI is green on GitHub — because passing the gate is the authorization and no separate user consent is required. Never merge unreviewed, CI-failing, or open-question work into `main`. `main` is the production branch.",
+    "description": "Never commit directly to `main` or develop on it. All work happens on feature branches; agent worktree branches merge into the feature branch first. An agent (including AI agents) must merge the feature branch (or its reviewed PR) into `main` automatically once the gate passes — a Senior Developer agent reviewed the ticket and signed off, no open questions or issues remain for the user, and CI is green on GitHub — because passing the gate is the authorization and no separate user consent is required. Never merge unreviewed, CI-failing, or open-question work into `main`. `main` is the production branch.",
     "enforcement": "Reviewer audit + CI verification",
     "consequence": "Production outage, deployment failure, or degraded service",
     "source_file": "rules/global-common.md",

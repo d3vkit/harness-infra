@@ -4,7 +4,7 @@
 # Runs the shared adversarial-review engine locally using `claude -p` (Claude
 # Code headless), which authenticates through YOUR Claude subscription — no
 # Anthropic API key, no per-token cost. It reviews a PR's diff and posts the
-# `opus-adversarial-review` commit status to the PR head SHA, which is the exact
+# `senior-developer-adversarial-review` commit status to the PR head SHA, which is the exact
 # status the branch-protection ruleset requires: a `failure`/absent status blocks
 # the merge, a `success` unblocks it (once test/system-test are also green).
 #
@@ -17,7 +17,7 @@
 #
 # Requirements (all local): gh (authenticated), claude (logged in), ruby.
 # REVIEW_MODEL overrides the default `opus` — e.g. REVIEW_MODEL=deepseek-v4-pro:0813
-# on the Ollama/DeepSeek agent stack. The `opus-adversarial-review` status is
+# on the Ollama/DeepSeek agent stack. The `senior-developer-adversarial-review` status is
 # identical regardless of model.
 set -euo pipefail
 
@@ -59,8 +59,8 @@ else
 fi
 
 if [ "$rc" -eq 0 ]; then
-  echo "review-pr: APPROVE — opus-adversarial-review posted success on $repo #$pr." >&2
+  echo "review-pr: APPROVE — senior-developer-adversarial-review posted success on $repo #$pr." >&2
 else
-  echo "review-pr: not approved — opus-adversarial-review is failure/absent; merge stays blocked." >&2
+  echo "review-pr: not approved — senior-developer-adversarial-review is failure/absent; merge stays blocked." >&2
 fi
 exit "$rc"

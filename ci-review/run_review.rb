@@ -3,11 +3,11 @@
 
 # ci-review/run_review.rb — CI adversarial-review engine (VEN-1526)
 #
-# Runs the `opus-adversarial-review` merge gate as a machine, not an agent.
+# Runs the `senior-developer-adversarial-review` merge gate as a machine, not an agent.
 # It fetches a pull request's diff *as data* (it never checks out or executes
 # the PR's code), sends the diff to the Anthropic Messages API for a single
 # structured adversarial review, maps the model's verdict to a GitHub commit
-# status state, and POSTs `opus-adversarial-review` to the PR's HEAD commit.
+# status state, and POSTs `senior-developer-adversarial-review` to the PR's HEAD commit.
 #
 # Design constraints (VEN-1526 — see docs/runbooks/ci-adversarial-review.md):
 #
@@ -60,7 +60,7 @@
 #   REVIEW_EFFORT      [high]      one of low|medium|high|xhigh|max (api backend)
 #   CLAUDE_BIN         [claude]    claude-cli backend executable
 #   REVIEW_FORCE       [unset]     truthy = review even if a status already exists
-#   STATUS_CONTEXT     [opus-adversarial-review]
+#   STATUS_CONTEXT     [senior-developer-adversarial-review]
 #   MAX_DIFF_BYTES     [200000]    oversized diff -> fail closed, never truncate
 #   MAX_TOKENS         [8000]      caps thinking + output; keep generous (api)
 #   HTTP_TIMEOUT       [900]       per-request read timeout, seconds
@@ -157,7 +157,7 @@ module CIReview
       # claude-cli takes a short alias (`opus`); the API takes a full model id.
       @model       = env.fetch('REVIEW_MODEL', @backend == 'claude-cli' ? 'opus' : 'claude-opus-5')
       @effort      = env.fetch('REVIEW_EFFORT', 'high')
-      @context     = env.fetch('STATUS_CONTEXT', 'opus-adversarial-review')
+      @context     = env.fetch('STATUS_CONTEXT', 'senior-developer-adversarial-review')
       @max_diff    = Integer(env.fetch('MAX_DIFF_BYTES', '200000'))
       @max_tokens  = Integer(env.fetch('MAX_TOKENS', '8000'))
       @timeout     = Integer(env.fetch('HTTP_TIMEOUT', '900'))
