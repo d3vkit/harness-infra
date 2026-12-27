@@ -44,15 +44,18 @@ without stopping, restarting, or recreating existing ones, so it is safe while j
 running. `reset` recovers runners stuck after a restart/cutover (same-name GitHub
 "session already exists" conflicts): it clears the app's registrations and re-registers
 fresh; it is also the command that applies image/config changes and shrinks the pair count.
-`down-pair N` stops one idle pair and refuses if GitHub says that runner is busy.
+`down-pair N` stops one idle pair and refuses unless GitHub reports that runner idle (and no
+local `Runner.Worker` is running).
 
 ### Auto-scaling
 
 Set `CI_RUNNER_MIN` and `CI_RUNNER_MAX` in `apps/<app>.env` to let `bin/runner-dashboard`
 reconcile the pair count automatically on each poll: desired = clamp(max(busy pairs, active
-jobs) + queued jobs, min, max). Scale-up uses the additive `up N`; scale-down stops the
-highest-numbered idle pair after a 5-minute idle window via `down-pair N`, which re-checks
-GitHub busy first. Apps without `CI_RUNNER_MAX` stay manual. Size `MAX` to Docker-VM RAM;
+jobs) + queued jobs, min, max), counting only running pairs. Scale-up uses the additive `up N`
+(skipping the image build when pair containers already exist); scale-down stops the
+highest-numbered idle running pair after a 5-minute idle window via `down-pair N`, which
+re-checks GitHub idle and local worker state first (a small non-atomic window remains).
+Apps without `CI_RUNNER_MAX` stay manual. Size `MAX` to Docker-VM RAM;
 `--no-autoscale` on `runner-dashboard` disables the controller. While autoscaling is enabled
 the min pair is restored after a manual `down`/`reset` on the next poll.
 

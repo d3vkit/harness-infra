@@ -215,11 +215,15 @@ case "$cmd" in
     fi
     ;;
   down-pair)
-    : "${GITHUB_PAT:?Set GITHUB_PAT in apps/${app}.secret.env or the environment}"
     index="${3:-}"
     if ! [[ "$index" =~ ^[1-9][0-9]*$ ]]; then echo "down-pair <N>: N must be a positive integer" >&2; exit 2; fi
     project="${project_base}-${index}"
     runner_name="${prefix}-${index}"
+    if ! printf '%s\n' "$(list_projects)" | grep -qx -- "$project"; then
+      echo "ℹ️  No ${project} pair is running."
+      exit 0
+    fi
+    : "${GITHUB_PAT:?Set GITHUB_PAT in apps/${app}.secret.env or the environment}"
     if ! runners_json="$(gh_api "https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/actions/runners?per_page=100")"; then
       echo "❌ Could not read runners for ${REPO_OWNER}/${REPO_NAME}; refusing to stop ${runner_name}." >&2
       exit 1
@@ -229,13 +233,22 @@ case "$cmd" in
       echo "❌ Could not parse the runner list; refusing to stop ${runner_name}." >&2
       exit 1
     fi
-    if [ "$busy" = "true" ]; then
-      echo "❌ ${runner_name} is busy with a job; refusing to stop it." >&2
+    case "$busy" in
+      false) ;;
+      true)
+        echo "❌ ${runner_name} is busy with a job; refusing to stop it." >&2
+        exit 1
+        ;;
+      *)
+        echo "❌ ${runner_name} is not reported idle by GitHub (busy=${busy:-missing}); refusing to stop it." >&2
+        exit 1
+        ;;
+    esac
+    runner_cid="$(docker ps -q --filter "label=com.docker.compose.project=${project}" \
+      --filter 'label=com.docker.compose.service=runner' | head -n 1)"
+    if [ -n "$runner_cid" ] && docker exec "$runner_cid" sh -c "pgrep -f 'Runner[.]Worker' >/dev/null 2>&1" 2>/dev/null; then
+      echo "❌ ${runner_name} has a local Runner.Worker process; refusing to stop it." >&2
       exit 1
-    fi
-    if ! printf '%s\n' "$(list_projects)" | grep -qx -- "$project"; then
-      echo "ℹ️  No ${project} pair is running."
-      exit 0
     fi
     echo "🛑 ${project} (${runner_name})"
     compose_p "$project" down

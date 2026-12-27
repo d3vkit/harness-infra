@@ -431,6 +431,11 @@ class CollectorTest < Minitest::Test
           'id' => 3, 'name' => 'scan', 'status' => 'in_progress', 'conclusion' => nil,
           'labels' => ['self-hosted', 'linux', 'kyra'], 'runner_name' => 'kyra-mac-runner-1',
           'started_at' => '2026-12-26T10:56:00Z', 'html_url' => 'https://github.com/d3vkit/kyra_api/actions/runs/101/job/3'
+        },
+        {
+          'id' => 4, 'name' => 'gpu-job', 'status' => 'queued', 'conclusion' => nil,
+          'labels' => ['self-hosted', 'linux', 'gpu'], 'runner_name' => nil,
+          'started_at' => nil, 'html_url' => 'https://github.com/d3vkit/kyra_api/actions/runs/101/job/4'
         }
       ]
     ))

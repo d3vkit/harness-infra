@@ -329,6 +329,26 @@ class ActionsTest < Minitest::Test
 
     plan = runner.build_plan({ 'app' => 'kyra', 'command' => 'down', 'index' => 1, 'confirm' => true }, 'runner')
     assert_includes plan[:error], 'index is only valid for down-pair'
+
+    up_skip = runner.build_plan({ 'app' => 'kyra', 'command' => 'up', 'replicas' => 2,
+                                  'confirm' => true, 'skip_build' => true }, 'runner')
+    assert_equal true, up_skip[:ok]
+    assert_equal true, up_skip[:options]['skip_build']
+    assert_equal({ 'SKIP_IMAGE_BUILD' => '1' }, up_skip[:env_overrides])
+
+    plan = runner.build_plan({ 'app' => 'kyra', 'command' => 'down', 'confirm' => true, 'skip_build' => true }, 'runner')
+    assert_includes plan[:error], 'skip_build is only valid for up'
+  end
+
+  def test_runner_skip_build_sets_skip_image_build_env
+    executor = FakeExecutor.new do |_handle, _argv, _env, _chdir, _output, _timeout|
+      { exit_code: 0, canceled: false, timed_out: false, error: nil }
+    end
+    runner = make_runner(executor, env: { 'SHELL' => '/bin/zsh' })
+    run = runner.start({ 'app' => 'kyra', 'command' => 'up', 'replicas' => 2,
+                         'confirm' => true, 'skip_build' => true }, 'runner')
+    wait_for_finish(runner, run['id'])
+    assert_equal '1', executor.calls.first[:env]['SKIP_IMAGE_BUILD']
   end
 
   def test_runner_start_spawns_ci_runner_and_scopes_summary

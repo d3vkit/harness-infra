@@ -126,7 +126,7 @@ module RunnerDashboard
     MAX_RUNS = 10
     VALID_STATES = %w[completed canceled duplicate].freeze
     ALLOWED_OPTIONS = %w[teams projects states threshold keep all dry_run confirm].freeze
-    RUNNER_ALLOWED_OPTIONS = %w[app command replicas confirm force index].freeze
+    RUNNER_ALLOWED_OPTIONS = %w[app command replicas confirm force index skip_build].freeze
     RUNNER_COMMANDS = %w[reset up down down-pair].freeze
     MAX_REPLICAS = 20
     ACTIONS = %w[archive runner].freeze
@@ -222,7 +222,7 @@ module RunnerDashboard
         trim_runs!(action)
         @active[key] = run
         @active_handles[key] = handle
-        env = build_env
+        env = build_env(plan[:env_overrides])
         secrets = env_secret_values(env)
         argv = plan[:argv]
         timeout = plan[:timeout] || @timeout
@@ -402,6 +402,10 @@ module RunnerDashboard
       elsif !blank?(data['index'])
         raise InvalidOption, 'index is only valid for down-pair'
       end
+      skip_build = data['skip_build'] == true
+      if skip_build && command != 'up'
+        raise InvalidOption, 'skip_build is only valid for up'
+      end
 
       confirm = data['confirm'] == true
       force = data['force'] == true
@@ -428,11 +432,13 @@ module RunnerDashboard
         'force' => force
       }
       normalized['index'] = pair_index if pair_index
+      normalized['skip_build'] = true if skip_build
       {
         ok: true,
         action: 'runner',
         argv: argv,
         options: normalized,
+        env_overrides: skip_build ? { 'SKIP_IMAGE_BUILD' => '1' } : nil,
         command: display_command(display_argv),
         mode: "runner-#{command}",
         concurrency_key: "runner:#{app}",
@@ -520,9 +526,10 @@ module RunnerDashboard
       end.join(' ')
     end
 
-    def build_env
+    def build_env(overrides = nil)
       env = {}
       @env.each { |key, value| env[key.to_s] = value.to_s }
+      (overrides || {}).each { |key, value| env[key.to_s] = value.to_s }
       if env['SHELL'].to_s.strip.empty? && File.executable?('/bin/zsh')
         env['SHELL'] = '/bin/zsh'
       end

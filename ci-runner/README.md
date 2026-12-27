@@ -125,14 +125,22 @@ Set both in `apps/<app>.env` (e.g. `CI_RUNNER_MIN=1`, `CI_RUNNER_MAX=2`) to let
 desired = clamp(max(busy pairs, active jobs) + queued jobs, CI_RUNNER_MIN, CI_RUNNER_MAX)
 ```
 
+- Capacity counts only **running** runner+dind pairs: a stopped/exited pair is not live
+  capacity and is never chosen as a scale-down target. Demand counts only self-hosted jobs
+  whose labels can match this app's runners.
 - **Scale up** runs the additive `bin/ci-runner <app> up N` (missing pairs only; running
-  pairs are untouched). A 30s cooldown limits retries.
-- **Scale down** stops the highest-numbered pair once it has been idle for 5 minutes, through
-  `bin/ci-runner <app> down-pair N`. That command re-checks GitHub and refuses if the runner
-  is busy (or if GitHub is unreadable), so a snapshot race cannot kill a job.
+  pairs are untouched, and stopped pair containers are started). It skips the image build
+  when pair containers already exist, so a scale-up burst does not depend on the registry.
+  A 30s cooldown limits retries.
+- **Scale down** stops the highest-numbered running pair once it has been idle for 5
+  minutes, through `bin/ci-runner <app> down-pair N`. That command refuses unless GitHub
+  reports the runner idle and no local `Runner.Worker` is running. A job assigned in the
+  tiny window between that check and `compose down` can still be interrupted; the race is
+  narrow but not atomic.
 - `CI_RUNNER_MAX` enables autoscaling (1–20); `CI_RUNNER_MIN` defaults to 1 and must be
-  `<= CI_RUNNER_MAX`. Apps without `CI_RUNNER_MAX` stay manual. Any GitHub read error, stale
-  snapshot, or invalid config skips the app (the last two also raise a dashboard alert).
+  `<= CI_RUNNER_MAX`. Apps without `CI_RUNNER_MAX` stay manual. Any GitHub read error,
+  Docker collection error, stale snapshot, or unconfigured app skips reconciliation; an
+  invalid autoscale config raises a dashboard warning.
 - The controller lives in the always-on `runner-dashboard` process; `--no-autoscale` disables
   it for a run. While an app is autoscaled, manual `down`/`reset` are corrected on the next
   poll (at least `CI_RUNNER_MIN` stays up) — remove the config to take it out of autoscale.
