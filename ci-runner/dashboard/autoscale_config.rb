@@ -79,7 +79,9 @@ module RunnerDashboard
     end
 
     def update_file(path, enabled, min, max)
-      original = File.read(path)
+      # The LaunchAgent runs without a UTF-8 locale on macOS (default external US-ASCII), and
+      # app env files contain UTF-8 comments — read/write bytes as UTF-8 explicitly.
+      original = File.read(path, encoding: 'UTF-8')
       out = []
       wrote_min = false
       wrote_max = false
@@ -111,7 +113,7 @@ module RunnerDashboard
       tmp = nil
       begin
         tmp = File.join(File.dirname(path), ".#{File.basename(path)}.tmp.#{Process.pid}.#{rand(1_000_000)}")
-        File.write(tmp, content)
+        File.binwrite(tmp, content)
         File.chmod(File.stat(path).mode & 0o7777, tmp)
         File.rename(tmp, path)
         tmp = nil
