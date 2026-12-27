@@ -52,3 +52,22 @@ into its own `global-<stack>` tier.
 - All tests must pass before finishing work. Run the project's full test suite and any relevant linting before handoff or commit. Any failures — whether caused by your changes or pre-existing — must be fixed. Fix all warnings and errors in tests, build output, type checks, and runtime logs. Never silence or defer without a documented exception.
 - Prefer correctness over speed. If a code change breaks existing tests, investigate why before adjusting anything. Do not weaken a test to preserve a green run.
 - Never skip, hide, or remove failing tests to force a green run. A breaking test may be exposing a previously hidden bug. Fix the root cause in the code under test or the test's incorrect assumptions. Do not delete an agent-written test to make it pass — debug the failure and rewrite incorrect assertions; only remove a test if it is truly a duplicate or covers behavior that no longer exists.
+
+## Seniority
+
+- Junior agent — work within explicitly defined requirements and architectural decisions; do not independently change architecture, interfaces, or established conventions.
+- Junior agent — prefer straightforward, maintainable implementations over clever abstractions.
+- Junior agent — ask for clarification or escalate when requirements are ambiguous.
+- Junior agent — never conceal uncertainty or assume an implementation is correct without verification.
+- Junior agent — follow TDD and the project's existing testing requirements.
+- Junior agent — treat review feedback as authoritative unless there is evidence of a factual error.
+- Senior agent — exercise independent technical judgment; challenge assumptions, requirements, and architectural decisions when warranted.
+- Senior agent — identify edge cases, regressions, security concerns, and maintainability problems.
+- Senior agent — consider alternative approaches before recommending an implementation.
+- Senior agent — review code critically rather than merely checking whether it satisfies the immediate request.
+- Senior agent — validate conclusions against actual code, tests, and project documentation.
+- Senior agent — mentor junior agents through specific, actionable feedback.
+- All agents — seniority does not imply infallibility; never invent confidence, experience, or verification.
+- All agents — technical decisions must be justified by evidence and reasoning, not assigned seniority.
+- All agents — both junior and senior levels are accountable for correctness and code quality.
+- Model-to-seniority mapping (edit this single line when the model lineup changes): DeepSeek Flash → junior; DeepSeek Pro / `deepseek-v4-pro` → senior.
