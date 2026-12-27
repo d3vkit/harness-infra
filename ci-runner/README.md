@@ -110,9 +110,11 @@ env. `CI_RUNNER_REPLICAS` in `apps/<app>.env` sets the default pair count for `u
 (kyra is pinned to `1`).
 
 Changing a limit takes effect when the pairs are **recreated**. To apply it — or to scale an
-app **down** (e.g. kyra 2 → 1) — use `bin/ci-runner <app> reset N` (or `down` then `up N`): a
-plain `up N` only starts/refreshes pairs `1..N` and leaves any higher-numbered pair running
-with the old config.
+app **down** (e.g. kyra 2 → 1) — use `bin/ci-runner <app> reset N` (or `down` then `up N`).
+A plain `up N` is additive and never recreates a container: it builds the image, creates or
+starts only the missing pairs in `1..N`, leaves existing pairs running on their current image
+and config, and leaves any pair above `N` alone. `up` is therefore safe while a job is
+running; `reset` is the command that stops jobs.
 
 > Runners register with `--disableupdate`, so they never self-update off the version baked in
 > `images/base/Dockerfile` (currently 2.335.1). Bump that pin and rebuild periodically, or
@@ -162,7 +164,7 @@ Idle). Manage with:
 
 ```bash
 bin/ci-runner kyra status | logs [i] | down
-bin/ci-runner kyra up 3        # scale (size N to RAM; each pair carries its own dind + job containers)
+bin/ci-runner kyra up 3        # add pairs without touching running ones (size N to RAM; each pair carries its own dind + job containers)
 bin/ci-runner kyra reset 2     # clean recovery: down → clear stale GitHub registrations → up
 ```
 
@@ -250,11 +252,13 @@ server's environment or, if absent, the archiver asks your login shell for it �
 They run `bin/ci-runner <app> reset <N>`, `up <N>`, or `down` in the background with
 live output (redacted, capped to the last 256 KiB), cancel support, and one in-flight
 runner action per app. The confirm dialog shows the exact command and prefills `N` with
-the app's current pair count; you can change it (1–20). `reset` and `down` stop running
-jobs: if any pair for the app is busy the server rejects them with 409 unless
-`force: true`, and the dialog requires checking **Force** to confirm terminating the
-job. Endpoints: `GET /api/actions/runner`, `POST /api/actions/runner/runs`,
-`GET /api/actions/runner/runs/<id>`, `POST /api/actions/runner/runs/<id>/cancel`.
+the app's current pair count; you can change it (1–20). **Scale up…** (`up`) is additive:
+it adds missing pairs and never stops or recreates existing ones, so it is allowed while
+jobs are running. `reset` and `down` stop running jobs: if any pair for the app is busy the
+server rejects them with 409 unless `force: true`, and the dialog requires checking
+**Force** to confirm terminating the job. Endpoints: `GET /api/actions/runner`,
+`POST /api/actions/runner/runs`, `GET /api/actions/runner/runs/<id>`,
+`POST /api/actions/runner/runs/<id>/cancel`.
 
 ## Add an app
 

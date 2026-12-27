@@ -39,8 +39,11 @@ bin/ci-runner <app> reset 2                         # clean recovery: down → c
 bin/runner-dashboard                               # web dashboard for all apps at http://127.0.0.1:8787/
 ```
 
-`reset` recovers runners stuck after a restart/cutover (same-name GitHub
-"session already exists" conflicts): it clears the app's registrations and re-registers fresh.
+`up N` is additive: it builds the image and adds/starts only the missing pairs in `1..N`
+without stopping, restarting, or recreating existing ones, so it is safe while jobs are
+running. `reset` recovers runners stuck after a restart/cutover (same-name GitHub
+"session already exists" conflicts): it clears the app's registrations and re-registers
+fresh; it is also the command that applies image/config changes and shrinks the pair count.
 
 After pulling a change to `ci-runner/compose.yaml` and/or `ci-runner/entrypoint.sh` (for
 example the shared `runner-work` workspace volume), **rebuild the base image** and recreate
@@ -77,10 +80,12 @@ jobs, and resource usage. Read its alert banner first:
 - **Runner actions** — in an app tab, **Reset runners…**, **Scale up…**, and **Bring
   down…** run `bin/ci-runner <app> reset <N>`, `up <N>`, or `down` after a confirmation
   dialog that shows the exact command (and prefills the current pair count). A pair's
-  recovery row also has a **Reset runners…** button. `reset`/`down` terminate running
-  jobs: if a pair is busy the dialog requires checking **Force** (and the server rejects
-  the request without `force: true`). Output streams live, and one runner action can run
-  per app at a time. Actions require the dashboard to bind localhost.
+  recovery row also has a **Reset runners…** button. **Scale up…** only adds missing pairs
+  and never stops or replaces existing ones, so it does not need Force and is safe with
+  running jobs. `reset`/`down` terminate running jobs: if a pair is busy the dialog
+  requires checking **Force** (and the server rejects the request without `force: true`).
+  Output streams live, and one runner action can run per app at a time. Actions require
+  the dashboard to bind localhost.
 - **Archive tab** — runs the shared Linear archiver (`script/archive_done_linear_tickets.rb`)
   from the UI with scope/state/threshold filters. Always click **Dry run (preview)** first;
   **Archive…** becomes enabled only for a matching successful preview and asks for an inline

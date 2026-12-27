@@ -1516,11 +1516,14 @@
     const forceWrap = runnerEl('action-force-wrap');
     const forceInput = runnerEl('action-force');
     const yes = runnerEl('action-confirm-yes');
+    // Scale up only adds pairs — it never stops or recreates existing ones — so busy
+    // pairs are only a Force/termination concern for reset and down.
+    const destructive = command === 'reset' || command === 'down';
     if (replicasWrap) replicasWrap.hidden = !(command === 'reset' || command === 'up');
-    if (forceWrap) forceWrap.hidden = modal.busyPairs.length === 0;
+    if (forceWrap) forceWrap.hidden = !(destructive && modal.busyPairs.length > 0);
     const replicas = (command === 'reset' || command === 'up') ? runnerReplicasValue() : null;
     const replicasValid = command === 'down' || (replicas !== null && replicas >= 1 && replicas <= 20);
-    const busyUnforced = modal.busyPairs.length > 0 && !(forceInput && forceInput.checked);
+    const busyUnforced = destructive && modal.busyPairs.length > 0 && !(forceInput && forceInput.checked);
     if (yes) yes.disabled = !replicasValid || busyUnforced;
     const cmdEl = runnerEl('action-confirm-command');
     if (cmdEl) cmdEl.textContent = runnerCommandString(app.app, command, replicasValid ? replicas : null);
@@ -1532,13 +1535,16 @@
         text = 'Stops all ' + app.app + ' runner pairs, clears stale GitHub registrations, then starts ' + n +
           ' fresh pair(s). Builds images first if needed. This resets every pair for the app, not just one.';
       } else if (command === 'up') {
-        text = 'Builds images if needed and starts ' + n + ' pair(s) for ' + app.app + '.';
+        text = 'Builds images if needed and adds runner pairs for ' + app.app + ' up to ' + n +
+          '. Existing pairs keep running — Scale up never stops, restarts, or replaces them.';
       } else {
         text = 'Stops and removes all ' + app.app + ' runner pairs. Any running job is terminated.';
       }
-      if (modal.busyPairs.length) {
+      if (modal.busyPairs.length && destructive) {
         text += ' Running job(s) detected on ' + modal.busyPairs.join(', ') +
           ' — check Force to confirm terminating them.';
+      } else if (modal.busyPairs.length) {
+        text += ' Running job(s) on ' + modal.busyPairs.join(', ') + ' continue undisturbed.';
       }
       if (!replicasValid) text += ' Enter a replica count from 1 to 20.';
       textEl.textContent = text;
