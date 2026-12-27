@@ -44,6 +44,17 @@ without stopping, restarting, or recreating existing ones, so it is safe while j
 running. `reset` recovers runners stuck after a restart/cutover (same-name GitHub
 "session already exists" conflicts): it clears the app's registrations and re-registers
 fresh; it is also the command that applies image/config changes and shrinks the pair count.
+`down-pair N` stops one idle pair and refuses if GitHub says that runner is busy.
+
+### Auto-scaling
+
+Set `CI_RUNNER_MIN` and `CI_RUNNER_MAX` in `apps/<app>.env` to let `bin/runner-dashboard`
+reconcile the pair count automatically on each poll: desired = clamp(max(busy pairs, active
+jobs) + queued jobs, min, max). Scale-up uses the additive `up N`; scale-down stops the
+highest-numbered idle pair after a 5-minute idle window via `down-pair N`, which re-checks
+GitHub busy first. Apps without `CI_RUNNER_MAX` stay manual. Size `MAX` to Docker-VM RAM;
+`--no-autoscale` on `runner-dashboard` disables the controller. While autoscaling is enabled
+the min pair is restored after a manual `down`/`reset` on the next poll.
 
 After pulling a change to `ci-runner/compose.yaml` and/or `ci-runner/entrypoint.sh` (for
 example the shared `runner-work` workspace volume), **rebuild the base image** and recreate
@@ -85,7 +96,9 @@ jobs, and resource usage. Read its alert banner first:
   running jobs. `reset`/`down` terminate running jobs: if a pair is busy the dialog
   requires checking **Force** (and the server rejects the request without `force: true`).
   Output streams live, and one runner action can run per app at a time. Actions require
-  the dashboard to bind localhost.
+  the dashboard to bind localhost. Apps configured with `CI_RUNNER_MIN`/`CI_RUNNER_MAX`
+  are also reconciled automatically by the dashboard process (see Auto-scaling above) and
+  show an `autoscale MIN–MAX` badge.
 - **Archive tab** — runs the shared Linear archiver (`script/archive_done_linear_tickets.rb`)
   from the UI with scope/state/threshold filters. Always click **Dry run (preview)** first;
   **Archive…** becomes enabled only for a matching successful preview and asks for an inline

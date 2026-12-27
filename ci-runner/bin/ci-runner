@@ -3,6 +3,7 @@
 # (base → stack), then runs N parallel runner+dind pairs registered to an app's repo.
 #
 #   bin/ci-runner <app> up [N]      # build + add pairs up to N (never touches running pairs)
+#   bin/ci-runner <app> down-pair N # stop one idle pair N (refuses if GitHub says it is busy)
 #   bin/ci-runner <app> down        # stop + remove all of <app>'s pairs
 #   bin/ci-runner <app> status      # status of <app>'s pairs
 #   bin/ci-runner <app> logs [i]    # follow logs for pair i (default 1)
@@ -20,19 +21,21 @@ usage() {
 Usage: bin/ci-runner <app> <command> [args]
 
 Commands:
-  <app> up [N]     Build base+stack image once, then add pairs up to N (default 1); never recreates running pairs
-  <app> reset [N]  Down, clear this app's stale GitHub registrations, then up N (clean recovery)
-  <app> down       Stop + remove all of <app>'s runner pairs
-  <app> status     Show status of <app>'s pairs
-  <app> logs [i]   Follow logs for pair i (default 1)
-  help             Show this help
+  <app> up [N]       Build base+stack image once, then add pairs up to N (default 1); never recreates running pairs
+  <app> down-pair N  Stop and remove one idle pair N (refuses if GitHub reports it busy)
+  <app> reset [N]    Down, clear this app's stale GitHub registrations, then up N (clean recovery)
+  <app> down         Stop + remove all of <app>'s runner pairs
+  <app> status       Show status of <app>'s pairs
+  <app> logs [i]     Follow logs for pair i (default 1)
+  help               Show this help
 
 <app> is the basename of a file in apps/ (e.g. `kyra` → apps/kyra.env). Size N to
 Docker Desktop RAM (each pair carries its own dind + the job's containers).
 
 `up` is additive and safe while jobs run: existing pairs keep running untouched (they are
 not restarted or recreated), and any pair above N is left alone. Use `reset` to apply image
-or config changes, or to shrink the pair count.
+or config changes, or to shrink the pair count. `down-pair N` is the safe single-pair shrink
+used by autoscaling; like `up` it needs GITHUB_PAT to verify the runner's GitHub state.
 
 Environment:
   SKIP_IMAGE_BUILD=1    Reuse the existing harness-runner:<stack> image instead of
@@ -210,6 +213,32 @@ case "$cmd" in
       echo "⚠️  ${app}: started $N fresh pair(s), but stale registrations were NOT cleared (see above)." >&2
       exit 1
     fi
+    ;;
+  down-pair)
+    : "${GITHUB_PAT:?Set GITHUB_PAT in apps/${app}.secret.env or the environment}"
+    index="${3:-}"
+    if ! [[ "$index" =~ ^[1-9][0-9]*$ ]]; then echo "down-pair <N>: N must be a positive integer" >&2; exit 2; fi
+    project="${project_base}-${index}"
+    runner_name="${prefix}-${index}"
+    if ! runners_json="$(gh_api "https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/actions/runners?per_page=100")"; then
+      echo "❌ Could not read runners for ${REPO_OWNER}/${REPO_NAME}; refusing to stop ${runner_name}." >&2
+      exit 1
+    fi
+    if ! busy="$(printf '%s' "$runners_json" | jq -r --arg n "$runner_name" \
+      '.runners[]? | select(.name == $n) | .busy' | head -n 1)"; then
+      echo "❌ Could not parse the runner list; refusing to stop ${runner_name}." >&2
+      exit 1
+    fi
+    if [ "$busy" = "true" ]; then
+      echo "❌ ${runner_name} is busy with a job; refusing to stop it." >&2
+      exit 1
+    fi
+    if ! printf '%s\n' "$(list_projects)" | grep -qx -- "$project"; then
+      echo "ℹ️  No ${project} pair is running."
+      exit 0
+    fi
+    echo "🛑 ${project} (${runner_name})"
+    compose_p "$project" down
     ;;
   down)
     projs="$(list_projects)"; [ -z "$projs" ] && { echo "No ${app} runner pairs running."; exit 0; }

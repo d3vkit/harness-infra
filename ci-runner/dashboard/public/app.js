@@ -503,6 +503,18 @@
     return h('div', { class: 'runner-actions' }, nodes);
   }
 
+  function autoscaleBadge(app) {
+    const auto = app.autoscale;
+    if (!auto) return null;
+    if (auto.enabled) {
+      return h('span', { class: 'badge badge-info', text: 'autoscale ' + auto.min + '–' + auto.max });
+    }
+    if (auto.error) {
+      return h('span', { class: 'badge badge-warning', text: 'autoscale misconfigured' });
+    }
+    return null;
+  }
+
   function renderApp(app) {
     const classes = ['app-card', 'app-card-' + (app.health || 'ok')];
     if (!app.configured) classes.push('app-card-muted');
@@ -510,7 +522,8 @@
     const badges = [
       healthBadge(app.health),
       h('span', { class: 'badge badge-info', text: app.stack || 'stack?' }),
-      h('span', { class: 'badge badge-muted', text: app.configured ? 'configured' : 'not configured' })
+      h('span', { class: 'badge badge-muted', text: app.configured ? 'configured' : 'not configured' }),
+      autoscaleBadge(app)
     ];
     const pairs = app.pairs || [];
     const pairSection = pairs.length
@@ -521,6 +534,9 @@
     const errorNotes = [];
     if (githubErrors.runners) errorNotes.push(h('p', { class: 'empty-note', text: 'GitHub runners error: ' + githubErrors.runners }));
     if (githubErrors.runs) errorNotes.push(h('p', { class: 'empty-note', text: 'GitHub runs error: ' + githubErrors.runs }));
+    if (app.autoscale && app.autoscale.error) {
+      errorNotes.push(h('p', { class: 'empty-note', text: 'Autoscale disabled: ' + app.autoscale.error }));
+    }
 
     const latest = app.latest_run;
     const latestNode = latest ? renderLatestRun(app, latest) : null;
@@ -591,6 +607,9 @@
       h('div', { class: 'app-tile-meta' },
         h('code', { text: app.repo }),
         app.stack ? h('span', { text: app.stack }) : null,
+        app.autoscale && app.autoscale.enabled
+          ? h('span', { text: 'autoscale ' + app.autoscale.min + '–' + app.autoscale.max })
+          : null,
         !app.configured ? h('span', { text: 'not configured' }) : null
       ),
       h('div', { class: 'app-tile-stats', text: stats + jobStats })
@@ -1456,7 +1475,12 @@
   }
 
   function runnerActionLabels(command) {
-    return { reset: 'Reset runners', up: 'Scale up runners', down: 'Bring down runners' }[command] || ('Runner ' + command);
+    return {
+      reset: 'Reset runners',
+      up: 'Scale up runners',
+      down: 'Bring down runners',
+      'down-pair': 'Scale down runner'
+    }[command] || ('Runner ' + command);
   }
 
   function runnerCommandString(appName, command, replicas) {
@@ -1769,8 +1793,7 @@
 
   function runnerModeLabel(run) {
     const command = run.options && run.options.command;
-    const labels = { reset: 'Reset runners', up: 'Scale up runners', down: 'Bring down runners' };
-    if (labels[command]) return labels[command];
+    if (command) return runnerActionLabels(command);
     if (run.mode === 'dry-run') return 'Dry run preview';
     if (run.mode) return String(run.mode);
     return 'Runner action';
@@ -1785,6 +1808,9 @@
       if ((options.command === 'reset' || options.command === 'up') &&
           options.replicas !== null && options.replicas !== undefined) {
         command += ' ' + options.replicas;
+      }
+      if (options.command === 'down-pair' && options.index !== null && options.index !== undefined) {
+        command += ' ' + options.index;
       }
       parts.push(command);
     }

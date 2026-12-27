@@ -116,6 +116,29 @@ starts only the missing pairs in `1..N`, leaves existing pairs running on their 
 and config, and leaves any pair above `N` alone. `up` is therefore safe while a job is
 running; `reset` is the command that stops jobs.
 
+### Auto-scaling (`CI_RUNNER_MIN` / `CI_RUNNER_MAX`)
+
+Set both in `apps/<app>.env` (e.g. `CI_RUNNER_MIN=1`, `CI_RUNNER_MAX=2`) to let
+`bin/runner-dashboard` reconcile the app's pair count on every poll (default 15s):
+
+```
+desired = clamp(max(busy pairs, active jobs) + queued jobs, CI_RUNNER_MIN, CI_RUNNER_MAX)
+```
+
+- **Scale up** runs the additive `bin/ci-runner <app> up N` (missing pairs only; running
+  pairs are untouched). A 30s cooldown limits retries.
+- **Scale down** stops the highest-numbered pair once it has been idle for 5 minutes, through
+  `bin/ci-runner <app> down-pair N`. That command re-checks GitHub and refuses if the runner
+  is busy (or if GitHub is unreadable), so a snapshot race cannot kill a job.
+- `CI_RUNNER_MAX` enables autoscaling (1–20); `CI_RUNNER_MIN` defaults to 1 and must be
+  `<= CI_RUNNER_MAX`. Apps without `CI_RUNNER_MAX` stay manual. Any GitHub read error, stale
+  snapshot, or invalid config skips the app (the last two also raise a dashboard alert).
+- The controller lives in the always-on `runner-dashboard` process; `--no-autoscale` disables
+  it for a run. While an app is autoscaled, manual `down`/`reset` are corrected on the next
+  poll (at least `CI_RUNNER_MIN` stays up) — remove the config to take it out of autoscale.
+- Size `CI_RUNNER_MAX` to the Docker VM RAM. The min pair stays warm; extra pairs exist only
+  while there is queued/running work.
+
 > Runners register with `--disableupdate`, so they never self-update off the version baked in
 > `images/base/Dockerfile` (currently 2.335.1). Bump that pin and rebuild periodically, or
 > GitHub may eventually refuse jobs from a too-old runner.
@@ -165,6 +188,7 @@ Idle). Manage with:
 ```bash
 bin/ci-runner kyra status | logs [i] | down
 bin/ci-runner kyra up 3        # add pairs without touching running ones (size N to RAM; each pair carries its own dind + job containers)
+bin/ci-runner kyra down-pair 2 # stop one idle pair (refuses if GitHub reports it busy)
 bin/ci-runner kyra reset 2     # clean recovery: down → clear stale GitHub registrations → up
 ```
 
@@ -189,6 +213,7 @@ bin/runner-dashboard                  # http://127.0.0.1:8787/ (Ctrl-C to stop)
 bin/runner-dashboard --port 9000      # different port
 bin/runner-dashboard --interval 30    # slower background poll (default 15s)
 bin/runner-dashboard --once           # one JSON snapshot to stdout, then exit
+bin/runner-dashboard --no-autoscale   # disable CI_RUNNER_MIN/MAX reconciliation
 ```
 
 The **Archive** tab and each app tab's **Runner actions** are the action surfaces.
@@ -201,7 +226,11 @@ The UI has an **Overview** tab (summary, alerts, and app status tiles), a **Proj
 drop-down that selects each app (deep-linkable via `#/app/<app>`), and an **Archive**
 tab (`#/archive`). Status auto-refreshes every 5s from `/api/status`; the background
 poller refreshes the snapshot every `--interval` seconds and keeps the previous
-snapshot (marked stale) if collection fails.
+snapshot (marked stale) if collection fails. Apps with autoscaling configured show an
+`autoscale MIN–MAX` badge (or a misconfiguration warning).
+
+The dashboard process also runs the **autoscaler** for apps that set
+`CI_RUNNER_MIN` / `CI_RUNNER_MAX` (see *Auto-scaling* above); `--no-autoscale` turns it off.
 
 Data sources and requirements:
 

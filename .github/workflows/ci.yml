@@ -63,6 +63,7 @@ jobs:
           bash -n ci-runner/bin/ci-runner
           bash -n ci-runner/bin/runner-dashboard
           bash -n ci-runner/test/ci_runner_up_test.sh
+          bash -n ci-runner/test/ci_runner_down_pair_test.sh
           bash -n script/check_harness_contract.sh
           bash -n script/verify_harness_readers.sh
           bash -n script/check_ruby26_syntax.sh
@@ -76,18 +77,26 @@ jobs:
           set -euo pipefail
           ruby -c ci-runner/dashboard/collector.rb
           ruby -c ci-runner/dashboard/actions.rb
+          ruby -c ci-runner/dashboard/autoscaler.rb
           ruby -c ci-runner/dashboard/server.rb
           ruby -c ci-runner/dashboard/test/collector_test.rb
           ruby -c ci-runner/dashboard/test/actions_test.rb
+          ruby -c ci-runner/dashboard/test/autoscaler_test.rb
           ruby -c ci-runner/dashboard/test/server_test.rb
           ruby ci-runner/dashboard/test/collector_test.rb
           ruby ci-runner/dashboard/test/actions_test.rb
+          ruby ci-runner/dashboard/test/autoscaler_test.rb
           ruby ci-runner/dashboard/test/server_test.rb
 
       - name: Runner CLI scale-up test
         # `up` must be additive: recreating an existing pair on image/config drift kills
         # its in-flight job and orphans it on GitHub (VEN-1613).
         run: bash ci-runner/test/ci_runner_up_test.sh
+
+      - name: Runner CLI scale-down test
+        # Autoscaling's down-pair must refuse a busy or unreadable GitHub runner and stop
+        # only the requested idle pair (VEN-1614).
+        run: bash ci-runner/test/ci_runner_down_pair_test.sh
 
       - name: Shellcheck
         # Pinned image rather than apt's shellcheck: the version is then identical to the one this
@@ -97,7 +106,7 @@ jobs:
           set -euo pipefail
           docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.9.0 \
             -S warning ci-runner/entrypoint.sh ci-runner/bin/ci-runner ci-runner/bin/runner-dashboard \
-            ci-runner/test/ci_runner_up_test.sh \
+            ci-runner/test/ci_runner_up_test.sh ci-runner/test/ci_runner_down_pair_test.sh \
             script/check_harness_contract.sh script/verify_harness_readers.sh \
             script/check_ruby26_syntax.sh script/lib/harness_env.sh \
             .claude/hooks/session-reminder.sh

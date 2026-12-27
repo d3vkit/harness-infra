@@ -81,9 +81,9 @@ class CollectorTest < Minitest::Test
     FileUtils.remove_entry(@tmp)
   end
 
-  def write_app(name, owner: 'd3vkit', repo: nil, stack: 'rails', labels: 'self-hosted,linux,' + name, runner_name: nil, secret: 'ghp_test_secret')
+  def write_app(name, owner: 'd3vkit', repo: nil, stack: 'rails', labels: 'self-hosted,linux,' + name, runner_name: nil, secret: 'ghp_test_secret', autoscale_min: nil, autoscale_max: nil)
     repo ||= name == 'kyra' ? 'kyra_api' : name
-    File.write(File.join(@apps_dir, "#{name}.env"), <<~ENV)
+    env_text = <<~ENV
       # config for #{name}
       REPO_OWNER=#{owner}
       REPO_NAME=#{repo}        # inline comment
@@ -91,6 +91,9 @@ class CollectorTest < Minitest::Test
       RUNNER_LABELS=#{labels}
       RUNNER_NAME=#{runner_name || "#{name}-mac-runner"}
     ENV
+    env_text += "CI_RUNNER_MIN=#{autoscale_min}\n" unless autoscale_min.nil?
+    env_text += "CI_RUNNER_MAX=#{autoscale_max}\n" unless autoscale_max.nil?
+    File.write(File.join(@apps_dir, "#{name}.env"), env_text)
     return unless secret
     File.write(File.join(@apps_dir, "#{name}.secret.env"), "GITHUB_PAT=#{secret}\n")
   end
@@ -670,5 +673,46 @@ class CollectorTest < Minitest::Test
     result = job_collector(FakeRunner.new { |argv| fail_result("unexpected #{argv.inspect}") }).job_log('nope', 1, nil)
     assert_equal false, result['available']
     assert_includes result['error'], 'unknown app'
+  end
+
+  def test_autoscale_config_parsed_when_min_and_max_set
+    write_app('kyra', autoscale_min: 1, autoscale_max: 3)
+    snapshot, = collect(containers: kyra_containers)
+    app = snapshot['apps'].first
+    assert_equal({ 'enabled' => true, 'min' => 1, 'max' => 3, 'error' => nil }, app['autoscale'])
+    assert_equal 0, snapshot['alerts'].count { |a| a['code'] == 'autoscale_config' }
+  end
+
+  def test_autoscale_config_defaults_min_to_one
+    write_app('kyra', autoscale_max: 2)
+    snapshot, = collect(containers: kyra_containers)
+    app = snapshot['apps'].first
+    assert_equal true, app['autoscale']['enabled']
+    assert_equal 1, app['autoscale']['min']
+    assert_equal 2, app['autoscale']['max']
+  end
+
+  def test_autoscale_config_disabled_when_unset
+    write_app('kyra')
+    snapshot, = collect(containers: kyra_containers)
+    assert_equal({ 'enabled' => false, 'min' => nil, 'max' => nil, 'error' => nil },
+                 snapshot['apps'].first['autoscale'])
+  end
+
+  def test_autoscale_config_errors_are_reported_and_disable_it
+    cases = [
+      { min: 1, max: 21, error: 'must be <= 20' },
+      { min: 3, max: 2, error: 'must be <= CI_RUNNER_MAX' },
+      { min: 1, max: nil, error: 'without CI_RUNNER_MAX' },
+      { min: 'x', max: 2, error: 'must be an integer' }
+    ]
+    cases.each do |c|
+      write_app('kyra', autoscale_min: c[:min], autoscale_max: c[:max])
+      snapshot, = collect(containers: kyra_containers)
+      app = snapshot['apps'].first
+      assert_equal false, app['autoscale']['enabled'], c.inspect
+      assert_includes app['autoscale']['error'], c[:error], c.inspect
+      assert(snapshot['alerts'].any? { |a| a['code'] == 'autoscale_config' && a['severity'] == 'warning' })
+    end
   end
 end

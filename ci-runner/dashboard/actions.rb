@@ -126,8 +126,8 @@ module RunnerDashboard
     MAX_RUNS = 10
     VALID_STATES = %w[completed canceled duplicate].freeze
     ALLOWED_OPTIONS = %w[teams projects states threshold keep all dry_run confirm].freeze
-    RUNNER_ALLOWED_OPTIONS = %w[app command replicas confirm force].freeze
-    RUNNER_COMMANDS = %w[reset up down].freeze
+    RUNNER_ALLOWED_OPTIONS = %w[app command replicas confirm force index].freeze
+    RUNNER_COMMANDS = %w[reset up down down-pair].freeze
     MAX_REPLICAS = 20
     ACTIONS = %w[archive runner].freeze
     DEFAULT_TIMEOUT = 900
@@ -397,6 +397,11 @@ module RunnerDashboard
       elsif !blank?(data['replicas'])
         raise InvalidOption, 'replicas is only valid for reset and up'
       end
+      if command == 'down-pair'
+        pair_index = normalize_pair_index(data['index'])
+      elsif !blank?(data['index'])
+        raise InvalidOption, 'index is only valid for down-pair'
+      end
 
       confirm = data['confirm'] == true
       force = data['force'] == true
@@ -410,6 +415,10 @@ module RunnerDashboard
         argv << replicas.to_s
         display_argv << replicas.to_s
       end
+      if pair_index
+        argv << pair_index.to_s
+        display_argv << pair_index.to_s
+      end
 
       normalized = {
         'app' => app,
@@ -418,6 +427,7 @@ module RunnerDashboard
         'confirm' => confirm,
         'force' => force
       }
+      normalized['index'] = pair_index if pair_index
       {
         ok: true,
         action: 'runner',
@@ -488,6 +498,16 @@ module RunnerDashboard
       parsed
     rescue ArgumentError
       raise InvalidOption, 'replicas must be an integer'
+    end
+
+    def normalize_pair_index(value)
+      raise InvalidOption, 'index is required for down-pair' if blank?(value)
+      parsed = Integer(value.to_s.strip, 10)
+      raise InvalidOption, 'index must be >= 1' if parsed < 1
+      raise InvalidOption, "index is too large (max #{MAX_REPLICAS})" if parsed > MAX_REPLICAS
+      parsed
+    rescue ArgumentError
+      raise InvalidOption, 'index must be an integer'
     end
 
     def display_command(argv)
