@@ -93,6 +93,22 @@ class AutoscaleConfigTest < Minitest::Test
     assert_includes result[:error], 'invalid app'
   end
 
+  def test_write_handles_utf8_comments_under_us_ascii_default_external
+    File.write(@path, "# bounds — keep this\nREPO_OWNER=d3vkit\nCI_RUNNER_MIN=1\nCI_RUNNER_MAX=2\n")
+    old = Encoding.default_external
+    begin
+      Encoding.default_external = Encoding::US_ASCII
+      result = @store.write('kyra', 'enabled' => true, 'min' => 2, 'max' => 3)
+    ensure
+      Encoding.default_external = old
+    end
+    assert_equal true, result[:ok]
+    content = File.read(@path, encoding: 'UTF-8')
+    assert_includes content, '# bounds — keep this'
+    assert_includes content, 'CI_RUNNER_MIN=2'
+    assert_includes content, 'CI_RUNNER_MAX=3'
+  end
+
   def test_write_preserves_file_mode
     File.chmod(0o640, @path)
     assert_equal true, @store.write('kyra', 'enabled' => true, 'min' => 1, 'max' => 2)[:ok]
