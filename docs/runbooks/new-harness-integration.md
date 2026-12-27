@@ -114,7 +114,7 @@ contract.
    (`read` / `set-resume` / `add-todo` / `done` / `log`), scoped `WHERE app=$HARNESS_APP`.
 
 7. **CI adversarial-review gate** (optional; needed for agent-run backlog→done) —
-   if the app's `main` ruleset requires an `opus-adversarial-review` status, adopt
+   if the app's `main` ruleset requires a `senior-developer-adversarial-review` status, adopt
    the shared gate so CI (a machine), not the authoring agent, posts it. Add a
    `pull_request_target` caller workflow that `uses:`
    `d3vkit/harness-infra/.github/workflows/adversarial-review.yml@main`, provision

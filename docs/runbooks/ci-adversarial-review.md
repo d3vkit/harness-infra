@@ -4,15 +4,15 @@
 
 ## What this is and why it exists
 
-Participating repos protect `main` with a ruleset that requires an
-`opus-adversarial-review` commit status. Until now that status was posted by a
+Participating repos protect `main` with a ruleset that requires a
+`senior-developer-adversarial-review` commit status. Until now that status was posted by a
 person (or an agent, via `script/post_review_status.sh`) after a review. That is
 the one step an agent cannot do for its own PR — the auto-mode classifier blocks
 an agent from signing off its own work, and rightly so: a reviewer that is the
 same actor as the author is not independent. The result was a human bottleneck
 that stopped a ticket from going backlog → done without a person in the loop.
 
-This gate moves the sign-off to **a machine**. A GitHub Action runs an Opus
+This gate moves the sign-off to **a machine**. A GitHub Action runs a Senior Developer
 adversarial review against the PR diff and posts the required status from that
 verdict. Independence becomes structural: the thing that posts the status is CI
 running a fixed, harness-owned engine — not the actor that wrote the code.
@@ -27,8 +27,8 @@ PR opened/updated
                  1. resolve PR head SHA          (GET /pulls/{n})
                  2. skip if already decided      (GET /commits/{head}/statuses)
                  3. fetch the diff AS DATA        (GET /pulls/{n}, Accept: .diff)
-                 4. one structured Opus review    (POST /v1/messages)
-                 5. POST opus-adversarial-review  to the HEAD SHA
+                 4. one structured Senior Developer review    (POST /v1/messages)
+                 5. POST senior-developer-adversarial-review  to the HEAD SHA
 ```
 
 ### Two backends, one engine (`REVIEW_BACKEND`)
@@ -56,7 +56,7 @@ harness-infra/script/review-pr d3vkit/kyra_api <pr-number>
 ```
 
 It needs `gh` (authenticated), `claude` (logged in), and `ruby` — all local. It
-reviews the diff with `claude -p` and posts `opus-adversarial-review` to the PR
+reviews the diff with `claude -p` and posts `senior-developer-adversarial-review` to the PR
 head. Because it is on-demand, the gate is armed by default (no status = merge
 blocked) and you unblock a ready PR by running the one command. Trade-offs vs.
 the CI path: it only runs while your machine is up and Claude Code is logged in,
@@ -91,7 +91,7 @@ for **both** backends where applicable):
 
 - **`pull_request_target`, not `pull_request`, is mandatory for the caller.**
   Under `pull_request` the workflow definition is taken from the PR head, so a
-  rogue PR could add a job that self-posts `opus-adversarial-review=success`.
+  rogue PR could add a job that self-posts `senior-developer-adversarial-review=success`.
   `pull_request_target` runs the base-branch definition, so the review job and
   its caller are not PR-controlled.
 - **No head code is executed.** The engine reads the diff through the GitHub
@@ -112,7 +112,7 @@ for **both** backends where applicable):
   always veto via the break-glass path).
 - **Honest residual: status forgery is not closed by this design.** GitHub
   commit statuses have no per-context authorization — *any* token with
-  `statuses: write` can POST `opus-adversarial-review=success` on any SHA. In
+  `statuses: write` can POST `senior-developer-adversarial-review=success` on any SHA. In
   these repos agents already hold repo-write PATs and can post statuses today,
   so this is a **pre-existing property this design neither introduces nor
   worsens** — it removes the routine agent from the path but does not make the
@@ -138,7 +138,7 @@ for **both** backends where applicable):
    access from repositories in the `d3vkit` organization (or list the adopting
    repo). Without this the `uses:` reference is rejected.
 3. **Add the caller workflow** (below) to the app repo.
-4. The app's Main ruleset already requires `opus-adversarial-review` — no
+4. The app's Main ruleset already requires `senior-developer-adversarial-review` — no
    ruleset change is needed for the pragmatic posture.
 
 ### Caller workflow (drop into the app repo)
@@ -183,14 +183,14 @@ it is not gated by it; the next PR is.
 
 `script/post_review_status.sh <PR> success|failure <desc>` in the app repo still
 works and is the documented override for an engine or API outage, or a human
-veto. Caveat: it writes the **same** `opus-adversarial-review` context, which is
+veto. Caveat: it writes the **same** `senior-developer-adversarial-review` context, which is
 last-write-wins — CI's next review on a new push overwrites a manual status. A
 durable human *block* needs a separate channel (a draft PR, or a distinct
 `human-hold` required status), not this shared context.
 
 ## harness-infra gating its own PRs
 
-If harness-infra adds its own Main ruleset requiring `opus-adversarial-review`,
+If harness-infra adds its own Main ruleset requiring `senior-developer-adversarial-review`,
 its caller must reference the engine at the **base** ref (the reusable workflow's
 `harness_ref` defaults to `main`, so a PR editing `ci-review/**` is reviewed by
 the base engine, not its own modified copy) and it needs its own

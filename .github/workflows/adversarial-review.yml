@@ -1,6 +1,6 @@
 # Reusable adversarial-review merge gate (VEN-1526).
 #
-# A calling repo invokes this to post the `opus-adversarial-review` commit
+# A calling repo invokes this to post the `senior-developer-adversarial-review` commit
 # status that its branch-protection ruleset requires. The review is run by a
 # machine (the harness ci-review engine calling the Anthropic API), not by the
 # agent that wrote the code — so the sign-off is structurally independent.

@@ -164,7 +164,7 @@ class RunReviewTest < Minitest::Test
     assert_includes posts.last[:uri], "/statuses/#{ReviewFixtures::HEAD_SHA}"
     body = last_status(tx)
     assert_equal 'success', body['state']
-    assert_equal 'opus-adversarial-review', body['context']
+    assert_equal 'senior-developer-adversarial-review', body['context']
     assert_equal 'clean diff', body['description']
     assert_equal ReviewFixtures::PR_URL, body['target_url']
   end
@@ -249,7 +249,7 @@ class RunReviewTest < Minitest::Test
   # --- idempotency -------------------------------------------------------
 
   def test_skips_when_already_decided
-    existing = [{ 'context' => 'opus-adversarial-review', 'state' => 'success' }]
+    existing = [{ 'context' => 'senior-developer-adversarial-review', 'state' => 'success' }]
     code, tx = run_engine({}, existing_statuses: existing, verdict: 'REQUEST_CHANGES')
     assert_equal 0, code
     assert_empty status_posts(tx), 'must not re-post on an already-decided head'
@@ -307,7 +307,7 @@ class ClaudeCliBackendTest < Minitest::Test
     assert_equal 0, code
     body = last_status(tx)
     assert_equal 'success', body['state']
-    assert_equal 'opus-adversarial-review', body['context']
+    assert_equal 'senior-developer-adversarial-review', body['context']
     assert_includes status_posts(tx).last[:uri], "/statuses/#{ReviewFixtures::HEAD_SHA}"
   end
 
@@ -368,7 +368,7 @@ class ClaudeCliBackendTest < Minitest::Test
   end
 
   def test_force_bypasses_already_decided
-    existing = [{ 'context' => 'opus-adversarial-review', 'state' => 'failure' }]
+    existing = [{ 'context' => 'senior-developer-adversarial-review', 'state' => 'failure' }]
     claude = FakeClaude.new(out: claude_envelope(verdict_json(verdict: 'APPROVE')))
     code, tx = run_engine_cli({ 'REVIEW_FORCE' => '1' }, { existing_statuses: existing }, claude)
     assert_equal 0, code
