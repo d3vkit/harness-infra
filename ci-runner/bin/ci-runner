@@ -2,7 +2,7 @@
 # Self-hosted GitHub Actions runners for harness apps. Builds a per-stack image once
 # (base → stack), then runs N parallel runner+dind pairs registered to an app's repo.
 #
-#   bin/ci-runner <app> up [N]      # build + start N pairs (default 1, or $CI_RUNNER_REPLICAS)
+#   bin/ci-runner <app> up [N]      # build + add pairs up to N (never touches running pairs)
 #   bin/ci-runner <app> down        # stop + remove all of <app>'s pairs
 #   bin/ci-runner <app> status      # status of <app>'s pairs
 #   bin/ci-runner <app> logs [i]    # follow logs for pair i (default 1)
@@ -20,7 +20,7 @@ usage() {
 Usage: bin/ci-runner <app> <command> [args]
 
 Commands:
-  <app> up [N]     Build base+stack image once, then start N runner pairs (default 1)
+  <app> up [N]     Build base+stack image once, then add pairs up to N (default 1); never recreates running pairs
   <app> reset [N]  Down, clear this app's stale GitHub registrations, then up N (clean recovery)
   <app> down       Stop + remove all of <app>'s runner pairs
   <app> status     Show status of <app>'s pairs
@@ -29,6 +29,10 @@ Commands:
 
 <app> is the basename of a file in apps/ (e.g. `kyra` → apps/kyra.env). Size N to
 Docker Desktop RAM (each pair carries its own dind + the job's containers).
+
+`up` is additive and safe while jobs run: existing pairs keep running untouched (they are
+not restarted or recreated), and any pair above N is left alone. Use `reset` to apply image
+or config changes, or to shrink the pair count.
 
 Environment:
   SKIP_IMAGE_BUILD=1    Reuse the existing harness-runner:<stack> image instead of
@@ -150,14 +154,18 @@ delete_app_runners() {
   return "$rc"
 }
 
-# Start N pairs with unique runner names. Callers build the image first — never from in
-# here, so a network-dependent build can never fail *after* a teardown (VEN-1305).
+# Start the missing pairs among 1..N with unique runner names. Callers build the image first —
+# never from in here, so a network-dependent build can never fail *after* a teardown (VEN-1305).
+#
+# --no-recreate is load-bearing (VEN-1613): without it, Compose recreates an existing pair
+# whenever the rebuilt image or config differs, killing the job it is running and orphaning
+# it on GitHub. Existing pairs stay on their current image/config until a deliberate `reset`.
 start_pairs() {
   local n="$1" i
-  echo "🚀 ${app}: starting $n runner pair(s) [${prefix}-1..$n] → ${REPO_OWNER}/${REPO_NAME} [${RUNNER_LABELS}]"
+  echo "🚀 ${app}: starting runner pair(s) [${prefix}-1..$n] → ${REPO_OWNER}/${REPO_NAME} [${RUNNER_LABELS}]"
   for i in $(seq 1 "$n"); do
     export RUNNER_NAME="${prefix}-${i}"
-    compose_p "${project_base}-${i}" up -d
+    compose_p "${project_base}-${i}" up -d --no-recreate
   done
 }
 
@@ -168,6 +176,7 @@ case "$cmd" in
     if ! [[ "$N" =~ ^[0-9]+$ ]] || [ "$N" -lt 1 ]; then echo "up <N>: N must be a positive integer" >&2; exit 2; fi
     build_images
     start_pairs "$N"
+    echo "ℹ️  Existing pairs were left running; use 'reset' to recreate them on the new image/config."
     echo "ℹ️  Each pair runs its own dind + the job's containers — size N to Docker Desktop RAM."
     ;;
   reset)
