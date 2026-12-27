@@ -29,6 +29,9 @@
       actionsEnabled: true,
       runs: [],
       modal: null
+    },
+    autoscale: {
+      modal: null
     }
   };
 
@@ -481,11 +484,22 @@
       disabled: blocked || pairs.length === 0 ? 'disabled' : null
     }, 'Bring down…');
     downBtn.addEventListener('click', function () { openRunnerAction(app, 'down', null, downBtn); });
+    const auto = app.autoscale || {};
+    const autoBtn = h('button', {
+      type: 'button',
+      class: 'small-btn',
+      disabled: !actionsEnabled ? 'disabled' : null,
+      title: auto.enabled
+        ? ('Autoscale ' + auto.min + '–' + auto.max + ' — click to change')
+        : 'Configure autoscaling min/max'
+    }, 'Autoscale…');
+    autoBtn.addEventListener('click', function () { openAutoscaleSettings(app, autoBtn); });
     const nodes = [
       h('span', { class: 'job-meta', text: 'Runner actions:' }),
       resetBtn,
       upBtn,
-      downBtn
+      downBtn,
+      autoBtn
     ];
     if (activeRun) {
       const viewBtn = h('button', { type: 'button', class: 'small-btn' }, 'View running action #' + activeRun.id);
@@ -738,6 +752,10 @@
         (active.type !== 'app' || active.app !== state.runner.modal.app.app)) {
       closeRunnerAction(false);
     }
+    if (state.autoscale.modal &&
+        (active.type !== 'app' || active.app !== state.autoscale.modal.app)) {
+      closeAutoscaleSettings(false);
+    }
     if (staleBanner) {
       if (safeData.stale || safeData.last_error) {
         staleBanner.hidden = false;
@@ -865,6 +883,7 @@
   function openJobLog(appName, job, trigger) {
     closeJobLog();
     if (state.runner.modal) closeRunnerAction(false);
+    if (state.autoscale.modal) closeAutoscaleSettings(false);
     const viewer = {
       app: appName,
       job: job,
@@ -1620,7 +1639,7 @@
     if (section) section.hidden = true;
     const backdrop = runnerEl('action-backdrop');
     if (backdrop) backdrop.hidden = true;
-    if (!state.logViewer) document.body.classList.remove('modal-open');
+    if (!state.logViewer && !state.autoscale.modal) document.body.classList.remove('modal-open');
     const output = runnerEl('action-output');
     if (output) output.textContent = '';
     const footer = runnerEl('action-footer');
@@ -1645,6 +1664,7 @@
 
   function openRunnerAction(app, command, replicas, trigger) {
     if (state.logViewer) closeJobLog();
+    if (state.autoscale.modal) closeAutoscaleSettings(false);
     closeRunnerAction(false);
     const modal = {
       app: app,
@@ -1704,6 +1724,7 @@
 
   function reopenRunnerRun(run, trigger) {
     if (state.logViewer) closeJobLog();
+    if (state.autoscale.modal) closeAutoscaleSettings(false);
     closeRunnerAction(false);
     const appName = run.options ? run.options.app : '';
     const appData = state.data
@@ -1735,7 +1756,7 @@
     if (run.status === 'running') pollRunnerRun(run.id);
   }
 
-  function postRunnerAction(path, payload) {
+  function postActionJson(path, payload) {
     return fetch(path, {
       method: 'POST',
       headers: {
@@ -1772,7 +1793,7 @@
     const yes = runnerEl('action-confirm-yes');
     if (yes) yes.disabled = true;
     setRunnerStatus('Starting…', 'busy');
-    postRunnerAction('/api/actions/runner/runs', payload)
+    postActionJson('/api/actions/runner/runs', payload)
       .then(function (run) {
         modal.run = run;
         const confirm = runnerEl('action-confirm');
@@ -1963,7 +1984,7 @@
         const modal = state.runner.modal;
         const run = modal && modal.run;
         if (!run) return;
-        postRunnerAction('/api/actions/runner/runs/' + encodeURIComponent(run.id) + '/cancel', {})
+        postActionJson('/api/actions/runner/runs/' + encodeURIComponent(run.id) + '/cancel', {})
           .catch(function (err) {
             showRunnerError('Could not cancel run: ' + (err && err.message ? err.message : String(err)));
           });
@@ -1978,6 +1999,220 @@
         }
       });
     }
+  }
+
+  function autoscaleEl(id) {
+    return document.getElementById(id);
+  }
+
+  function setAutoscaleStatus(text, tone) {
+    const el = autoscaleEl('autoscale-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'pill' + (tone ? ' pill-' + tone : '');
+  }
+
+  function showAutoscaleError(message) {
+    const box = autoscaleEl('autoscale-error');
+    if (!box) return;
+    if (!message) {
+      box.hidden = true;
+      box.textContent = '';
+      return;
+    }
+    box.hidden = false;
+    box.textContent = message;
+  }
+
+  function showAutoscaleFormError(message) {
+    const box = autoscaleEl('autoscale-form-error');
+    if (!box) return;
+    if (!message) {
+      box.hidden = true;
+      box.textContent = '';
+      return;
+    }
+    box.hidden = false;
+    box.textContent = message;
+  }
+
+  function trapAutoscaleModalFocus(event) {
+    const section = autoscaleEl('autoscale-viewer');
+    if (!section) return;
+    const focusables = Array.prototype.slice.call(
+      section.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
+    ).filter(function (el) {
+      return !el.disabled && !el.hidden && !el.closest('[hidden]');
+    });
+    if (focusables.length === 0) {
+      event.preventDefault();
+      section.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!section.contains(document.activeElement)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  function closeAutoscaleSettings(restoreFocus) {
+    const modal = state.autoscale.modal;
+    state.autoscale.modal = null;
+    const section = autoscaleEl('autoscale-viewer');
+    if (section) section.hidden = true;
+    const backdrop = autoscaleEl('autoscale-backdrop');
+    if (backdrop) backdrop.hidden = true;
+    if (!state.logViewer && !state.runner.modal) document.body.classList.remove('modal-open');
+    showAutoscaleError('');
+    showAutoscaleFormError('');
+    const saveBtn = autoscaleEl('autoscale-save');
+    if (saveBtn) saveBtn.disabled = false;
+    setAutoscaleStatus('Idle', '');
+    if (restoreFocus !== false && modal && modal.returnFocus && typeof modal.returnFocus.focus === 'function') {
+      try {
+        modal.returnFocus.focus({ preventScroll: true });
+      } catch (err) {
+        modal.returnFocus.focus();
+      }
+    }
+  }
+
+  function openAutoscaleSettings(app, trigger) {
+    if (state.logViewer) closeJobLog();
+    if (state.runner.modal) closeRunnerAction(false);
+    closeAutoscaleSettings(false);
+    const section = autoscaleEl('autoscale-viewer');
+    if (!section) return;
+    const auto = app.autoscale || { enabled: false, min: null, max: null, error: null };
+    state.autoscale.modal = {
+      app: app.app,
+      returnFocus: trigger || document.activeElement,
+      saving: false
+    };
+    const backdrop = autoscaleEl('autoscale-backdrop');
+    if (backdrop) backdrop.hidden = false;
+    section.hidden = false;
+    document.body.classList.add('modal-open');
+    const title = autoscaleEl('autoscale-title');
+    if (title) title.textContent = 'Autoscale settings: ' + app.app;
+    const meta = autoscaleEl('autoscale-meta');
+    if (meta) {
+      meta.replaceChildren();
+      const parts = [app.app];
+      if (app.repo) parts.push(app.repo);
+      if (app.autoscale && app.autoscale.enabled) {
+        parts.push('currently ' + app.autoscale.min + '–' + app.autoscale.max);
+      }
+      parts.push('changes apply on the next poll');
+      meta.appendChild(h('span', { text: parts.join(' · ') }));
+    }
+    const enabled = autoscaleEl('autoscale-enabled');
+    if (enabled) enabled.checked = auto.enabled === true;
+    const min = autoscaleEl('autoscale-min');
+    if (min) min.value = (auto.min !== null && auto.min !== undefined) ? String(auto.min) : '1';
+    const max = autoscaleEl('autoscale-max');
+    if (max) max.value = (auto.max !== null && auto.max !== undefined) ? String(auto.max) : '2';
+    showAutoscaleError('');
+    showAutoscaleFormError('');
+    if (app.autoscale && app.autoscale.error) {
+      showAutoscaleError('Current config is invalid: ' + app.autoscale.error);
+    }
+    const saveBtn = autoscaleEl('autoscale-save');
+    if (saveBtn) saveBtn.disabled = false;
+    setAutoscaleStatus('Idle', '');
+    if (enabled && enabled.focus) {
+      try {
+        enabled.focus({ preventScroll: true });
+      } catch (err) {
+        enabled.focus();
+      }
+    }
+  }
+
+  function parseAutoscaleInt(raw) {
+    const s = String(raw === null || raw === undefined ? '' : raw).trim();
+    if (!/^[0-9]+$/.test(s)) return null;
+    const n = Number(s);
+    return Number.isInteger(n) ? n : null;
+  }
+
+  function submitAutoscaleSettings(event) {
+    if (event) event.preventDefault();
+    const modal = state.autoscale.modal;
+    if (!modal || modal.saving) return;
+    const enabledInput = autoscaleEl('autoscale-enabled');
+    const enabled = !!(enabledInput && enabledInput.checked);
+    const payload = { enabled: enabled };
+    if (enabled) {
+      const minInput = autoscaleEl('autoscale-min');
+      const maxInput = autoscaleEl('autoscale-max');
+      const min = parseAutoscaleInt(minInput ? minInput.value : '');
+      const max = parseAutoscaleInt(maxInput ? maxInput.value : '');
+      if (min === null) {
+        showAutoscaleFormError('Minimum pairs must be an integer from 1 to 20.');
+        return;
+      }
+      if (max === null) {
+        showAutoscaleFormError('Maximum pairs must be an integer from 1 to 20.');
+        return;
+      }
+      if (min < 1 || max < 1) {
+        showAutoscaleFormError('Minimum and maximum pairs must both be at least 1.');
+        return;
+      }
+      if (max > 20) {
+        showAutoscaleFormError('Maximum pairs must be 20 or less.');
+        return;
+      }
+      if (min > max) {
+        showAutoscaleFormError('Minimum pairs must be no larger than maximum pairs.');
+        return;
+      }
+      payload.min = min;
+      payload.max = max;
+    }
+    showAutoscaleFormError('');
+    modal.saving = true;
+    const saveBtn = autoscaleEl('autoscale-save');
+    if (saveBtn) saveBtn.disabled = true;
+    setAutoscaleStatus('Saving…', 'busy');
+    postActionJson('/api/autoscale/' + encodeURIComponent(modal.app), payload)
+      .then(function (data) {
+        modal.saving = false;
+        if (data && data.autoscale && state.data && Array.isArray(state.data.apps)) {
+          const target = state.data.apps.find(function (item) { return item.app === modal.app; });
+          if (target) target.autoscale = data.autoscale;
+        }
+        closeAutoscaleSettings(true);
+        if (state.data) renderDashboard(state.data);
+      })
+      .catch(function (err) {
+        modal.saving = false;
+        if (saveBtn) saveBtn.disabled = false;
+        setAutoscaleStatus('Error', 'critical');
+        showAutoscaleFormError('Could not save: ' + (err && err.message ? err.message : String(err)));
+      });
+  }
+
+  function initAutoscalePanel() {
+    const form = autoscaleEl('autoscale-form');
+    if (form) form.addEventListener('submit', submitAutoscaleSettings);
+    const cancel = autoscaleEl('autoscale-cancel');
+    if (cancel) cancel.addEventListener('click', function () { closeAutoscaleSettings(true); });
+    const closeBtn = autoscaleEl('autoscale-close');
+    if (closeBtn) closeBtn.addEventListener('click', function () { closeAutoscaleSettings(true); });
+    const backdrop = autoscaleEl('autoscale-backdrop');
+    if (backdrop) backdrop.addEventListener('click', function () { closeAutoscaleSettings(true); });
   }
 
   function setRefreshStatus(text, tone) {
@@ -2086,10 +2321,20 @@
         } else if (event.key === 'Tab') {
           trapRunnerModalFocus(event);
         }
+        return;
+      }
+      if (state.autoscale.modal) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeAutoscaleSettings(true);
+        } else if (event.key === 'Tab') {
+          trapAutoscaleModalFocus(event);
+        }
       }
     });
     initArchivePanel();
     initRunnerPanel();
+    initAutoscalePanel();
     const skipLink = document.querySelector('.skip-link');
     if (skipLink) {
       skipLink.addEventListener('click', function (event) {

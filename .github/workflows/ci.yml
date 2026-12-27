@@ -78,14 +78,17 @@ jobs:
           ruby -c ci-runner/dashboard/collector.rb
           ruby -c ci-runner/dashboard/actions.rb
           ruby -c ci-runner/dashboard/autoscaler.rb
+          ruby -c ci-runner/dashboard/autoscale_config.rb
           ruby -c ci-runner/dashboard/server.rb
           ruby -c ci-runner/dashboard/test/collector_test.rb
           ruby -c ci-runner/dashboard/test/actions_test.rb
           ruby -c ci-runner/dashboard/test/autoscaler_test.rb
+          ruby -c ci-runner/dashboard/test/autoscale_config_test.rb
           ruby -c ci-runner/dashboard/test/server_test.rb
           ruby ci-runner/dashboard/test/collector_test.rb
           ruby ci-runner/dashboard/test/actions_test.rb
           ruby ci-runner/dashboard/test/autoscaler_test.rb
+          ruby ci-runner/dashboard/test/autoscale_config_test.rb
           ruby ci-runner/dashboard/test/server_test.rb
 
       - name: Runner CLI scale-up test

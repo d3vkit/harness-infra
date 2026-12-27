@@ -4,6 +4,7 @@
 require 'minitest/autorun'
 require 'json'
 require 'net/http'
+require 'tmpdir'
 require 'uri'
 require_relative '../server'
 
@@ -105,8 +106,8 @@ class ServerTest < Minitest::Test
     @server.stop if @server
   end
 
-  def request(method_klass, path, headers: {}, body: nil)
-    uri = URI("http://127.0.0.1:#{@server.port}#{path}")
+  def request_to(server, method_klass, path, headers: {}, body: nil)
+    uri = URI("http://127.0.0.1:#{server.port}#{path}")
     http = Net::HTTP.new(uri.host, uri.port)
     http.open_timeout = 5
     http.read_timeout = 5
@@ -119,6 +120,10 @@ class ServerTest < Minitest::Test
       headers: res.each_header.each_with_object({}) { |(k, v), h| h[k.downcase] = v },
       body: res.body.to_s
     }
+  end
+
+  def request(method_klass, path, headers: {}, body: nil)
+    request_to(@server, method_klass, path, headers: headers, body: body)
   end
 
   def get(path)
@@ -386,5 +391,57 @@ class ServerTest < Minitest::Test
     )
     server2.refresh!
     assert_equal @snapshot, server2.snapshot
+  end
+
+  def test_autoscale_config_endpoint_requires_action_headers_and_updates_env
+    Dir.mktmpdir('autoscale-config') do |dir|
+      env_path = File.join(dir, 'kyra.env')
+      File.write(env_path, "# keep me\nREPO_OWNER=d3vkit\n")
+      store = RunnerDashboard::AutoscaleConfigStore.new(apps_dir: dir)
+      server = RunnerDashboard::DashboardServer.new(
+        collector: @collector, actions: @actions, config_store: store, port: 0, logger: nil
+      )
+      server.start_background
+      begin
+        post = Net::HTTP::Post
+        body = JSON.generate('enabled' => true, 'min' => 1, 'max' => 3)
+
+        res = request_to(server, post, '/api/autoscale/kyra',
+                         headers: { 'Content-Type' => 'application/json' }, body: body)
+        assert_equal 403, res[:status]
+
+        res = request_to(server, Net::HTTP::Get, '/api/autoscale/kyra')
+        assert_equal 405, res[:status]
+        assert_equal 'POST', res[:headers]['allow']
+
+        res = request_to(server, post, '/api/autoscale/kyra', headers: ACTION_HEADERS, body: body)
+        assert_equal 200, res[:status]
+        data = JSON.parse(res[:body])
+        assert_equal 'kyra', data['app']
+        assert_equal({ 'enabled' => true, 'min' => 1, 'max' => 3, 'error' => nil }, data['autoscale'])
+        content = File.read(env_path)
+        assert_includes content, "# keep me\n"
+        assert_includes content, "CI_RUNNER_MIN=1\n"
+        assert_includes content, "CI_RUNNER_MAX=3\n"
+
+        res = request_to(server, post, '/api/autoscale/kyra', headers: ACTION_HEADERS,
+                         body: JSON.generate('enabled' => false))
+        assert_equal 200, res[:status]
+        assert_equal false, JSON.parse(res[:body])['autoscale']['enabled']
+        content = File.read(env_path)
+        refute_includes content, 'CI_RUNNER_MIN'
+        refute_includes content, 'CI_RUNNER_MAX'
+
+        res = request_to(server, post, '/api/autoscale/kyra', headers: ACTION_HEADERS,
+                         body: JSON.generate('enabled' => true, 'min' => 5, 'max' => 2))
+        assert_equal 400, res[:status]
+        assert_includes JSON.parse(res[:body])['error'], 'must be <= CI_RUNNER_MAX'
+
+        res = request_to(server, post, '/api/autoscale/nope', headers: ACTION_HEADERS, body: body)
+        assert_equal 404, res[:status]
+      ensure
+        server.stop
+      end
+    end
   end
 end

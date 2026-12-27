@@ -17,6 +17,7 @@ require 'time'
 require_relative 'collector'
 require_relative 'actions'
 require_relative 'autoscaler'
+require_relative 'autoscale_config'
 
 module RunnerDashboard
   class DashboardServer
@@ -37,6 +38,7 @@ module RunnerDashboard
       @collector = options.fetch(:collector)
       @actions = options.fetch(:actions) { ActionRunner.new }
       @autoscaler = options[:autoscaler]
+      @config_store = options[:config_store] || AutoscaleConfigStore.new
       @public_dir = options.fetch(:public_dir, File.expand_path('public', __dir__))
       @host = options.fetch(:host, '127.0.0.1')
       @port = options.fetch(:port, 8787)
@@ -272,6 +274,10 @@ module RunnerDashboard
         handle_action(client, request, head, match[1])
         return
       end
+      if path.start_with?('/api/autoscale/')
+        handle_autoscale_config(client, request, head, path.sub('/api/autoscale/', ''))
+        return
+      end
       unless %w[GET HEAD].include?(method)
         send_response(client, 405, 'Method Not Allowed',
                       { 'Allow' => 'GET, HEAD', 'Content-Type' => 'text/plain; charset=utf-8' },
@@ -389,6 +395,28 @@ module RunnerDashboard
     rescue StandardError => e
       log("action error: #{e.class}: #{e.message}")
       send_json(client, { 'error' => 'action failed' }, head, 500, 'Internal Server Error')
+    end
+
+    def handle_autoscale_config(client, request, head, app)
+      unless request[:method] == 'POST'
+        send_response(client, 405, 'Method Not Allowed',
+                      { 'Allow' => 'POST', 'Content-Type' => 'application/json; charset=utf-8' },
+                      '{"error":"method not allowed"}', head)
+        return
+      end
+      return unless authorize_action!(client, request, head)
+      payload = parse_action_body(client, request, head)
+      return if payload.nil?
+      result = @config_store.write(app, payload)
+      if result[:ok]
+        send_json(client, { 'app' => app, 'autoscale' => result[:autoscale] }, head)
+      else
+        status = result[:status] || 400
+        send_json(client, { 'error' => result[:error] }, head, status, reason_for(status))
+      end
+    rescue StandardError => e
+      log("autoscale config error: #{e.class}: #{e.message}")
+      send_json(client, { 'error' => 'autoscale config update failed' }, head, 500, 'Internal Server Error')
     end
 
     def handle_action_summary(client, method, head, action)
