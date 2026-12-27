@@ -65,6 +65,8 @@ jobs:
           bash -n script/check_harness_contract.sh
           bash -n script/verify_harness_readers.sh
           bash -n script/check_ruby26_syntax.sh
+          bash -n script/lib/harness_env.sh
+          bash -n .claude/hooks/session-reminder.sh
 
       - name: Runner dashboard checks
         # Pure Ruby stdlib + minitest; the collector's command/clock seams are faked, so this
@@ -90,7 +92,8 @@ jobs:
           docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.9.0 \
             -S warning ci-runner/entrypoint.sh ci-runner/bin/ci-runner ci-runner/bin/runner-dashboard \
             script/check_harness_contract.sh script/verify_harness_readers.sh \
-            script/check_ruby26_syntax.sh
+            script/check_ruby26_syntax.sh script/lib/harness_env.sh \
+            .claude/hooks/session-reminder.sh
 
       - name: Contract checker self-test
         # A checker that cannot fail proves nothing — which is the entire lesson of
@@ -116,6 +119,12 @@ jobs:
             exit 1
           fi
           echo "contract checker self-test: OK (clean tree passes, defective tree fails at both shapes)"
+
+      - name: Harness contract (harness-infra as a participant)
+        # harness-infra is itself an app-tier participant (app='harness-infra',
+        # stack infra), so its read path must satisfy the same static contract
+        # every app does.
+        run: script/check_harness_contract.sh .
 
       - name: Compose files are valid
         # ci-runner/compose.yaml declares five ${VAR:?} interpolations that bin/ci-runner exports
@@ -224,6 +233,25 @@ jobs:
         # again and asserts nothing duplicated (rebuild_rules! is DELETE + INSERT with no
         # transaction wrapper).
         run: ruby script/verify_global_rules.rb --round-trip
+
+      - name: App seeder round-trip (throwaway DB)
+        # The participant contract lives in the same repo as the central seeder, so prove both
+        # directions: a reserved global* HARNESS_APP must abort, and the real app tier lands with
+        # rows. Without the negative case an abort guard that silently stopped aborting would
+        # still pass the positive seed.
+        run: |
+          set -euo pipefail
+          if HARNESS_APP=global-foo ruby script/build_harness_db.rb >/dev/null 2>&1; then
+            echo "::error::build_harness_db.rb accepted a reserved global* HARNESS_APP" >&2
+            exit 1
+          fi
+          ruby script/build_harness_db.rb
+          count=$(psql -tAc "SELECT count(*) FROM agent_harness.rules WHERE app = 'harness-infra';")
+          echo "harness-infra tier rows: $count"
+          if [ "$count" -le 0 ]; then
+            echo "::error::build_harness_db.rb seeded no harness-infra rules" >&2
+            exit 1
+          fi
 
   ci-review:
     name: adversarial-review engine

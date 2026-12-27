@@ -23,6 +23,8 @@ their own `app=<name>` tier.
 | `global-rails` | Rails apps (kyra, pamm, postcard) | `rules/global-rails.md` |
 | `global-expo` | Expo/RN apps (cooldown) | `rules/global-expo.md` |
 | `global-godot` | Godot apps (ceo-sim, emerald, ephemeral, riftling, terminal-ai, vampire) | `rules/global-godot.md` |
+| `global-unreal` | Unreal apps (pirates-life) | `rules/global-unreal.md` |
+| `global-infra` | Infra/tooling apps (harness-infra) | `rules/global-infra.md` |
 | `<app>` | that app only | the app's own `docs/harness/<app>-rules.md` |
 
 The shared `app='global'` invariants are owned here too (`rules/global-invariants.json`).

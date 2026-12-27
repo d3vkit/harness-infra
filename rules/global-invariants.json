@@ -56,7 +56,7 @@
     "tags": ["workflow", "universal"]
   },
   {
-    "description": "The shared `global`, `global-rails`, `global-expo`, `global-godot`, and `global-unreal` rule tiers are owned centrally in `harness-infra/rules/` and seeded only by `harness-infra/script/build_global_rules.rb`. An app's own seeder writes only its `app=<name>` rows and must abort if `HARNESS_APP` starts with `global` — never seed or rewrite any `global*` tier from an app. To change a universal or stack rule, edit the canonical file in `harness-infra/rules/` and re-run the central seeder.",
+    "description": "The shared `global`, `global-rails`, `global-expo`, `global-godot`, `global-unreal`, and `global-infra` rule tiers are owned centrally in `harness-infra/rules/` and seeded only by `harness-infra/script/build_global_rules.rb`. An app's own seeder writes only its `app=<name>` rows and must abort if `HARNESS_APP` starts with `global` — never seed or rewrite any `global*` tier from an app. To change a universal or stack rule, edit the canonical file in `harness-infra/rules/` and re-run the central seeder.",
     "enforcement": "Reviewer audit + CI verification",
     "consequence": "Silent failures, hidden bugs, undetected errors in production",
     "source_file": "rules/global-common.md",
