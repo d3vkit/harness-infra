@@ -118,7 +118,9 @@ running; `reset` is the command that stops jobs.
 
 ### Auto-scaling (`CI_RUNNER_MIN` / `CI_RUNNER_MAX`)
 
-Set both in `apps/<app>.env` (e.g. `CI_RUNNER_MIN=1`, `CI_RUNNER_MAX=2`) to let
+Set both in `apps/<app>.env` (e.g. `CI_RUNNER_MIN=1`, `CI_RUNNER_MAX=2`) — or open the app
+tab in the dashboard and use **Autoscale…**, which edits the same two keys in the env file
+(with the same loopback + `X-Runner-Dashboard-Action` guard) — to let
 `bin/runner-dashboard` reconcile the app's pair count on every poll (default 15s):
 
 ```
@@ -284,8 +286,12 @@ and cancel support. Endpoints: `GET /api/actions/archive`,
 server's environment or, if absent, the archiver asks your login shell for it — set
 `SHELL` in a LaunchAgent environment if you rely on `~/.zshrc` (e.g. `SHELL=/bin/zsh`).
 
-**Runner actions (app tabs):** each app tab has **Reset runners…**, **Scale up…**, and
-**Bring down…** controls, plus a **Reset runners…** button in each pair's recovery row.
+**Runner actions (app tabs):** each app tab has **Reset runners…**, **Scale up…**,
+**Bring down…**, and **Autoscale…** controls, plus a **Reset runners…** button in each
+pair's recovery row. **Autoscale…** opens a dialog to enable/disable autoscaling and set
+`CI_RUNNER_MIN`/`CI_RUNNER_MAX` (1–20, min ≤ max); it writes the app's env file through
+`POST /api/autoscale/<app>` (same loopback/origin/header guard) and the change applies on
+the next collector poll.
 They run `bin/ci-runner <app> reset <N>`, `up <N>`, or `down` in the background with
 live output (redacted, capped to the last 256 KiB), cancel support, and one in-flight
 runner action per app. The confirm dialog shows the exact command and prefills `N` with

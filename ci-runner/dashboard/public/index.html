@@ -79,6 +79,44 @@
         <div id="action-footer" class="log-footer"></div>
       </div>
     </section>
+    <div id="autoscale-backdrop" class="modal-backdrop" hidden></div>
+    <section id="autoscale-viewer" class="log-viewer autoscale-viewer" role="dialog" aria-modal="true" aria-labelledby="autoscale-title" tabindex="-1" hidden>
+      <div class="log-head">
+        <div class="log-title">
+          <h2 id="autoscale-title">Autoscale settings</h2>
+          <div id="autoscale-meta" class="job-meta"></div>
+        </div>
+        <div class="controls">
+          <span id="autoscale-status" class="pill" role="status" aria-live="polite">Idle</span>
+          <button id="autoscale-close" type="button" class="modal-close" aria-label="Close autoscale settings" title="Close">&times;</button>
+        </div>
+      </div>
+      <div id="autoscale-error" class="banner banner-warning" role="alert" hidden></div>
+      <form id="autoscale-form" class="autoscale-form" autocomplete="off">
+        <label class="check"><input id="autoscale-enabled" type="checkbox"> Enable autoscaling for this app</label>
+        <div class="field-row">
+          <label class="field">
+            <span>Minimum pairs (CI_RUNNER_MIN)</span>
+            <input id="autoscale-min" type="number" min="1" max="20" step="1" value="1">
+          </label>
+          <label class="field">
+            <span>Maximum pairs (CI_RUNNER_MAX)</span>
+            <input id="autoscale-max" type="number" min="1" max="20" step="1" value="2">
+          </label>
+        </div>
+        <p class="field-hint">
+          Scale up adds pairs while jobs are queued (up to the maximum); scale down stops the
+          highest-numbered idle pair after 5 minutes. Minimum must be 1–20 and no larger than
+          the maximum. Saving updates CI_RUNNER_MIN / CI_RUNNER_MAX in this app's env file;
+          unchecking Enable removes both keys and disables autoscaling for this app.
+        </p>
+        <div id="autoscale-form-error" class="form-error" role="alert" hidden></div>
+        <div class="controls">
+          <button id="autoscale-save" type="submit">Save</button>
+          <button id="autoscale-cancel" type="button">Cancel</button>
+        </div>
+      </form>
+    </section>
     <div id="tab-panel" class="tab-panel" role="region" aria-label="Dashboard view" tabindex="0"></div>
     <section id="archive-panel" class="archive-panel" role="region" aria-labelledby="tab-archive" hidden>
       <div class="archive-card">

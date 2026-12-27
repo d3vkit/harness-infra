@@ -49,8 +49,9 @@ local `Runner.Worker` is running).
 
 ### Auto-scaling
 
-Set `CI_RUNNER_MIN` and `CI_RUNNER_MAX` in `apps/<app>.env` to let `bin/runner-dashboard`
-reconcile the pair count automatically on each poll: desired = clamp(max(busy pairs, active
+Set `CI_RUNNER_MIN` and `CI_RUNNER_MAX` in `apps/<app>.env` — or use the app tab's
+**Autoscale…** button in the dashboard, which edits the same two keys — to let
+`bin/runner-dashboard` reconcile the pair count automatically on each poll: desired = clamp(max(busy pairs, active
 jobs) + queued jobs, min, max), counting only running pairs. Scale-up uses the additive `up N`
 (skipping the image build when pair containers already exist); scale-down stops the
 highest-numbered idle running pair after a 5-minute idle window via `down-pair N`, which
@@ -93,7 +94,10 @@ jobs, and resource usage. Read its alert banner first:
   later or at completion.
 - **Runner actions** — in an app tab, **Reset runners…**, **Scale up…**, and **Bring
   down…** run `bin/ci-runner <app> reset <N>`, `up <N>`, or `down` after a confirmation
-  dialog that shows the exact command (and prefills the current pair count). A pair's
+  dialog that shows the exact command (and prefills the current pair count). **Autoscale…**
+  opens a dialog to enable/disable autoscaling and edit `CI_RUNNER_MIN` / `CI_RUNNER_MAX`
+  (1–20, min ≤ max); Save writes the app env file via `POST /api/autoscale/<app>` and the
+  change takes effect on the next collector poll. A pair's
   recovery row also has a **Reset runners…** button. **Scale up…** only adds missing pairs
   and never stops or replaces existing ones, so it does not need Force and is safe with
   running jobs. `reset`/`down` terminate running jobs: if a pair is busy the dialog

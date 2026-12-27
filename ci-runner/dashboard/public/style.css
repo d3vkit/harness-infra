@@ -434,6 +434,10 @@ button.small-btn { padding: 2px 8px; font-size: 12px; border-radius: 6px; }
 #action-viewer .field { max-width: 180px; }
 #action-replicas-wrap[hidden], #action-force-wrap[hidden], #action-output-wrap[hidden] { display: none; }
 #action-output-wrap { display: flex; flex-direction: column; gap: 8px; }
+.autoscale-viewer { width: min(560px, calc(100vw - 32px)); }
+.autoscale-form { display: flex; flex-direction: column; gap: 12px; }
+.autoscale-form .controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.autoscale-form .field-hint { margin: 0; }
 .button-danger { border-color: var(--crit); color: var(--crit); }
 .button-danger:hover { background: var(--crit-bg); border-color: var(--crit); }
 .button-danger:disabled, button:disabled { opacity: 0.5; cursor: not-allowed; }
