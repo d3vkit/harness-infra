@@ -183,7 +183,10 @@ module RunnerDashboard
   end
 
   class Collector
-    APP_CONFIG_KEYS = %w[REPO_OWNER REPO_NAME STACK RUNNER_LABELS RUNNER_NAME CI_RUNNER_REPLICAS].freeze
+    APP_CONFIG_KEYS = %w[REPO_OWNER REPO_NAME STACK RUNNER_LABELS RUNNER_NAME CI_RUNNER_REPLICAS
+                         CI_RUNNER_MIN CI_RUNNER_MAX].freeze
+    AUTOSCALE_MAX_REPLICAS = 20
+    GENERIC_RUNNER_LABELS = %w[self-hosted linux macos windows x64 x86 arm arm64].freeze
     PAIR_PROJECT = /\A(.+)-runner-(\d+)\z/
     RUNNER_EXEC_SCRIPT = <<~'SH'
       if pgrep -f 'Runner\.Worker' >/dev/null 2>&1; then echo WORKER=1; else echo WORKER=0; fi
@@ -478,10 +481,43 @@ module RunnerDashboard
           'labels' => labels,
           'runner_prefix' => prefix,
           'configured' => File.exist?(secret_path) || !env_pat.empty?,
+          'autoscale' => parse_autoscale_config(config),
           '_pat' => pat,
           '_config' => config
         }
       end
+    end
+
+    def parse_autoscale_config(config)
+      min_raw = config['CI_RUNNER_MIN'].to_s.strip
+      max_raw = config['CI_RUNNER_MAX'].to_s.strip
+      if max_raw.empty?
+        if min_raw.empty?
+          return { 'enabled' => false, 'min' => nil, 'max' => nil, 'error' => nil }
+        end
+        return invalid_autoscale('CI_RUNNER_MIN set without CI_RUNNER_MAX')
+      end
+      min = min_raw.empty? ? 1 : parse_integer(min_raw)
+      max = parse_integer(max_raw)
+      return invalid_autoscale('CI_RUNNER_MIN must be an integer') if min.nil?
+      return invalid_autoscale('CI_RUNNER_MAX must be an integer') if max.nil?
+      return invalid_autoscale('CI_RUNNER_MIN must be >= 1') if min < 1
+      return invalid_autoscale('CI_RUNNER_MAX must be >= 1') if max < 1
+      if max > AUTOSCALE_MAX_REPLICAS
+        return invalid_autoscale("CI_RUNNER_MAX must be <= #{AUTOSCALE_MAX_REPLICAS}")
+      end
+      return invalid_autoscale('CI_RUNNER_MIN must be <= CI_RUNNER_MAX') if min > max
+      { 'enabled' => true, 'min' => min, 'max' => max, 'error' => nil }
+    end
+
+    def invalid_autoscale(message)
+      { 'enabled' => false, 'min' => nil, 'max' => nil, 'error' => message }
+    end
+
+    def parse_integer(value)
+      Integer(value.to_s.strip, 10)
+    rescue ArgumentError, TypeError
+      nil
     end
 
     def parse_env_file(path)
@@ -695,6 +731,11 @@ module RunnerDashboard
         alerts << alert('warning', app['app'], nil, 'github_runs_error',
                         "GitHub active/queued jobs unavailable for #{app['repo']}: #{github['errors']['runs']}")
       end
+      autoscale = app['autoscale']
+      if autoscale && autoscale['error']
+        alerts << alert('warning', app['app'], nil, 'autoscale_config',
+                        "#{app['app']} autoscale disabled: #{autoscale['error']}")
+      end
 
       {
         'app' => app['app'],
@@ -705,6 +746,7 @@ module RunnerDashboard
         'labels' => app['labels'],
         'runner_prefix' => app['runner_prefix'],
         'configured' => app['configured'],
+        'autoscale' => autoscale,
         'pairs' => pairs,
         'active_jobs' => active_jobs,
         'queued_jobs' => queued_jobs,
@@ -856,8 +898,7 @@ module RunnerDashboard
         end
         (jobs_data['jobs'] || []).each do |job|
           labels = job['labels'] || []
-          self_hosted = labels.any? { |l| l.to_s.downcase == 'self-hosted' }
-          next unless self_hosted
+          next unless job_targets_app?(labels, app['labels'] || [])
           entry = build_job_entry(job, run)
           case job['status']
           when 'in_progress' then active_jobs << entry
@@ -892,6 +933,16 @@ module RunnerDashboard
       end
       @latest_jobs_cache[cache_key] = jobs
       jobs
+    end
+
+    # Only count self-hosted jobs this app's runners can actually take: a repo with
+    # another self-hosted pool (e.g. `gpu`) must not drive this app's autoscaling.
+    def job_targets_app?(job_labels, app_labels)
+      labels = job_labels.map { |label| label.to_s.downcase }
+      return false unless labels.include?('self-hosted')
+      specific = app_labels.map { |label| label.to_s.downcase } - GENERIC_RUNNER_LABELS
+      return true if specific.empty?
+      (labels & specific).any?
     end
 
     def build_job_entry(job, run)

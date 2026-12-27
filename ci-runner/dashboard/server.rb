@@ -5,7 +5,8 @@
 # public/, a read-only JSON snapshot at /api/status, live job logs, and local
 # maintenance actions (the Linear ticket archiver and runner recovery actions).
 # Polls Docker, runner logs and GitHub in a background thread; binds 127.0.0.1
-# by default.
+# by default. With an autoscaler attached, each poll also reconciles apps that
+# configure CI_RUNNER_MIN / CI_RUNNER_MAX (see autoscaler.rb).
 #
 # Ruby 2.6 syntax floor (see collector.rb).
 
@@ -15,6 +16,7 @@ require 'socket'
 require 'time'
 require_relative 'collector'
 require_relative 'actions'
+require_relative 'autoscaler'
 
 module RunnerDashboard
   class DashboardServer
@@ -34,6 +36,7 @@ module RunnerDashboard
     def initialize(options = {})
       @collector = options.fetch(:collector)
       @actions = options.fetch(:actions) { ActionRunner.new }
+      @autoscaler = options[:autoscaler]
       @public_dir = options.fetch(:public_dir, File.expand_path('public', __dir__))
       @host = options.fetch(:host, '127.0.0.1')
       @port = options.fetch(:port, 8787)
@@ -97,6 +100,13 @@ module RunnerDashboard
       @mutex.synchronize do
         @snapshot = collected
         @last_error = nil
+      end
+      if @autoscaler
+        begin
+          @autoscaler.tick(collected)
+        rescue StandardError => e
+          log("autoscaler error: #{e.class}: #{e.message}")
+        end
       end
     rescue StandardError => e
       message = "#{e.class}: #{e.message}"
@@ -566,8 +576,12 @@ module RunnerDashboard
         STDOUT.puts(JSON.pretty_generate(collector.collect))
         return 0
       end
+      actions = ActionRunner.new
+      autoscaler = options[:no_autoscale] ? nil : Autoscaler.new(actions: actions, logger: $stderr)
       server = DashboardServer.new(
         collector: collector,
+        actions: actions,
+        autoscaler: autoscaler,
         host: options[:host],
         port: options[:port],
         interval: options[:interval]
@@ -594,7 +608,7 @@ module RunnerDashboard
     end
 
     def parse_options(argv)
-      options = { host: '127.0.0.1', port: 8787, interval: 15, once: false, help: false }
+      options = { host: '127.0.0.1', port: 8787, interval: 15, once: false, no_autoscale: false, help: false }
       parser = OptionParser.new do |opts|
         opts.banner = 'Usage: bin/runner-dashboard [options]'
         opts.on('--port PORT', Integer, 'Port to listen on (default 8787)') do |port|
@@ -611,6 +625,7 @@ module RunnerDashboard
           options[:interval] = interval
         end
         opts.on('--once', 'Collect one snapshot, print JSON, and exit') { options[:once] = true }
+        opts.on('--no-autoscale', 'Disable automatic scaling of runner pairs') { options[:no_autoscale] = true }
         opts.on('-h', '--help', 'Show this help') do
           puts opts
           options[:help] = true

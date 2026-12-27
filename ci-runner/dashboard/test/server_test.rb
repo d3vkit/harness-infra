@@ -358,11 +358,33 @@ class ServerTest < Minitest::Test
     assert_equal 8787, defaults[:port]
     assert_equal 15, defaults[:interval]
     assert_equal false, defaults[:once]
+    assert_equal false, defaults[:no_autoscale]
 
-    custom = RunnerDashboard::CLI.parse_options(%w[--host 0.0.0.0 --port 9000 --interval 30 --once])
+    custom = RunnerDashboard::CLI.parse_options(%w[--host 0.0.0.0 --port 9000 --interval 30 --once --no-autoscale])
     assert_equal '0.0.0.0', custom[:host]
     assert_equal 9000, custom[:port]
     assert_equal 30, custom[:interval]
     assert_equal true, custom[:once]
+    assert_equal true, custom[:no_autoscale]
+  end
+
+  def test_refresh_ticks_autoscaler_and_survives_its_errors
+    ticks = []
+    auto = Object.new
+    auto.define_singleton_method(:tick) { |snapshot| ticks << snapshot }
+    server = RunnerDashboard::DashboardServer.new(
+      collector: @collector, actions: @actions, autoscaler: auto, port: 0, logger: nil
+    )
+    server.refresh!
+    assert_equal 1, ticks.length
+    assert_equal @snapshot, ticks.first
+
+    boom = Object.new
+    boom.define_singleton_method(:tick) { |_snapshot| raise 'autoscaler exploded' }
+    server2 = RunnerDashboard::DashboardServer.new(
+      collector: @collector, actions: @actions, autoscaler: boom, port: 0, logger: nil
+    )
+    server2.refresh!
+    assert_equal @snapshot, server2.snapshot
   end
 end

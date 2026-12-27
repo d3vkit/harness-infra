@@ -126,8 +126,8 @@ module RunnerDashboard
     MAX_RUNS = 10
     VALID_STATES = %w[completed canceled duplicate].freeze
     ALLOWED_OPTIONS = %w[teams projects states threshold keep all dry_run confirm].freeze
-    RUNNER_ALLOWED_OPTIONS = %w[app command replicas confirm force].freeze
-    RUNNER_COMMANDS = %w[reset up down].freeze
+    RUNNER_ALLOWED_OPTIONS = %w[app command replicas confirm force index skip_build].freeze
+    RUNNER_COMMANDS = %w[reset up down down-pair].freeze
     MAX_REPLICAS = 20
     ACTIONS = %w[archive runner].freeze
     DEFAULT_TIMEOUT = 900
@@ -222,7 +222,7 @@ module RunnerDashboard
         trim_runs!(action)
         @active[key] = run
         @active_handles[key] = handle
-        env = build_env
+        env = build_env(plan[:env_overrides])
         secrets = env_secret_values(env)
         argv = plan[:argv]
         timeout = plan[:timeout] || @timeout
@@ -397,6 +397,15 @@ module RunnerDashboard
       elsif !blank?(data['replicas'])
         raise InvalidOption, 'replicas is only valid for reset and up'
       end
+      if command == 'down-pair'
+        pair_index = normalize_pair_index(data['index'])
+      elsif !blank?(data['index'])
+        raise InvalidOption, 'index is only valid for down-pair'
+      end
+      skip_build = data['skip_build'] == true
+      if skip_build && command != 'up'
+        raise InvalidOption, 'skip_build is only valid for up'
+      end
 
       confirm = data['confirm'] == true
       force = data['force'] == true
@@ -410,6 +419,10 @@ module RunnerDashboard
         argv << replicas.to_s
         display_argv << replicas.to_s
       end
+      if pair_index
+        argv << pair_index.to_s
+        display_argv << pair_index.to_s
+      end
 
       normalized = {
         'app' => app,
@@ -418,11 +431,14 @@ module RunnerDashboard
         'confirm' => confirm,
         'force' => force
       }
+      normalized['index'] = pair_index if pair_index
+      normalized['skip_build'] = true if skip_build
       {
         ok: true,
         action: 'runner',
         argv: argv,
         options: normalized,
+        env_overrides: skip_build ? { 'SKIP_IMAGE_BUILD' => '1' } : nil,
         command: display_command(display_argv),
         mode: "runner-#{command}",
         concurrency_key: "runner:#{app}",
@@ -490,6 +506,16 @@ module RunnerDashboard
       raise InvalidOption, 'replicas must be an integer'
     end
 
+    def normalize_pair_index(value)
+      raise InvalidOption, 'index is required for down-pair' if blank?(value)
+      parsed = Integer(value.to_s.strip, 10)
+      raise InvalidOption, 'index must be >= 1' if parsed < 1
+      raise InvalidOption, "index is too large (max #{MAX_REPLICAS})" if parsed > MAX_REPLICAS
+      parsed
+    rescue ArgumentError
+      raise InvalidOption, 'index must be an integer'
+    end
+
     def display_command(argv)
       argv.map do |arg|
         if arg =~ /\A[A-Za-z0-9_.,\/:=+@%\-]+\z/
@@ -500,9 +526,10 @@ module RunnerDashboard
       end.join(' ')
     end
 
-    def build_env
+    def build_env(overrides = nil)
       env = {}
       @env.each { |key, value| env[key.to_s] = value.to_s }
+      (overrides || {}).each { |key, value| env[key.to_s] = value.to_s }
       if env['SHELL'].to_s.strip.empty? && File.executable?('/bin/zsh')
         env['SHELL'] = '/bin/zsh'
       end
