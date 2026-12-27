@@ -12,7 +12,7 @@ reads three tiers, layered:
 | Tier | Who reads it | Who writes it |
 |------|--------------|---------------|
 | `global` | **every** app (stack-neutral rules) | harness-infra (`script/build_global_rules.rb`) |
-| `global-<stack>` | apps of that stack (`rails` / `expo` / `godot`) | harness-infra (same seeder) |
+| `global-<stack>` | apps of that stack (`rails` / `expo` / `godot` / `unreal` / `infra`) | harness-infra (same seeder) |
 | `<app>` | that app only | the app's own `script/build_harness_db.rb` |
 
 **The golden rule:** an app seeder writes **only** its own `app=<name>` rows. It must
@@ -21,13 +21,14 @@ never insert, delete, or rewrite any `global*` tier — those are owned centrall
 An app seeder must `abort` if `HARNESS_APP` starts with `global`.
 
 Current participants: **rails** = kyra, pamm, postcard · **expo** = cooldown · **godot**
-= ceo-sim, emerald, ephemeral, riftling, terminal-ai, vampire · **unreal** = pirates-life.
+= ceo-sim, emerald, ephemeral, riftling, terminal-ai, vampire · **unreal** = pirates-life ·
+**infra** = harness-infra.
 
 ## Onboarding a new app — file checklist
 
 Copy these from the reference implementation for your stack — **postcard** for Rails,
 **project-emerald** (`~/development/games/project-emerald`) for Godot, **cooldown** for
-Expo. Replace `<app>` and `<stack>` throughout.
+Expo, **harness-infra** itself for infra. Replace `<app>` and `<stack>` throughout.
 
 Those three implement the contract below exactly. **Do not copy kyra_api or pamm to
 onboard** — both predate this contract: neither has a `docs/harness/<app>-rules.md`, and

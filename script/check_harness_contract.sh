@@ -66,8 +66,16 @@ fi
 STACK=$(sed -nE 's/^[[:space:]]*export[[:space:]]+HARNESS_STACK=.*:-([a-z-]+).*/\1/p' "$ENV_FILE" 2>/dev/null | head -1)
 APPNAME=$(sed -nE 's/^[[:space:]]*export[[:space:]]+HARNESS_APP=.*:-([a-z_-]+).*/\1/p' "$ENV_FILE" 2>/dev/null | head -1)
 
+# Harness-infra's own central infrastructure scripts are not participant read
+# paths: build_global_rules.rb owns every global* tier, verify_global_rules.rb
+# checks the rule sources, and verify_harness_readers.sh builds one predicate
+# per participant dynamically. They legitimately mention agent_harness.rules
+# across tiers, so judging them against this repo's own app/stack tier is wrong.
 READER_FILES=$(find .claude script bin lib -type f \( -name '*.sh' -o -name '*.bash' -o -name '*.rb' \) 2>/dev/null \
                | grep -v '/build_harness_db' \
+               | grep -v '/build_global_rules' \
+               | grep -v '/verify_global_rules' \
+               | grep -v '/verify_harness_readers' \
                | grep -v '/check_harness_contract' \
                | sort) || true
 

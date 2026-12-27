@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
-# Runs maintenance/archive scripts on behalf of the local dashboard.
-# Currently exposes the shared Linear ticket archiver
-# (script/archive_done_linear_tickets.rb) with validated, argv-only options,
-# background execution, live captured output, and cancellation.
+# Runs maintenance/recovery commands on behalf of the local dashboard.
+# Supports named actions with validated, argv-only options, background
+# execution, live captured output, per-key concurrency, and cancellation:
+#
+#   archive — the shared Linear ticket archiver
+#             (script/archive_done_linear_tickets.rb)
+#   runner  — runner recovery/scale commands via ci-runner/bin/ci-runner
+#             (reset / up / down for one app)
 #
 # Ruby 2.6 syntax floor (see collector.rb).
 
@@ -122,8 +126,15 @@ module RunnerDashboard
     MAX_RUNS = 10
     VALID_STATES = %w[completed canceled duplicate].freeze
     ALLOWED_OPTIONS = %w[teams projects states threshold keep all dry_run confirm].freeze
+    RUNNER_ALLOWED_OPTIONS = %w[app command replicas confirm force].freeze
+    RUNNER_COMMANDS = %w[reset up down].freeze
+    MAX_REPLICAS = 20
+    ACTIONS = %w[archive runner].freeze
     DEFAULT_TIMEOUT = 900
+    RUNNER_TIMEOUT = 1800
     SCRIPT_PATH = File.expand_path('../../script/archive_done_linear_tickets.rb', __dir__)
+    RUNNER_BIN = File.expand_path('../bin/ci-runner', __dir__)
+    APPS_DIR = File.expand_path('../apps', __dir__)
     REPO_ROOT = File.expand_path('../..', __dir__)
 
     class InvalidOption < StandardError; end
@@ -132,27 +143,175 @@ module RunnerDashboard
 
     def initialize(options = {})
       @script_path = options.fetch(:script_path, SCRIPT_PATH)
+      @runner_bin = options.fetch(:runner_bin, RUNNER_BIN)
+      @apps_dir = options.fetch(:apps_dir, APPS_DIR)
       @repo_root = options.fetch(:repo_root, REPO_ROOT)
       @ruby_bin = options.fetch(:ruby_bin, RbConfig.ruby)
       @env = options.fetch(:env, ENV)
       @clock = options.fetch(:clock, -> { Time.now.utc })
       @executor = options.fetch(:executor, StreamingExecutor.new)
       @timeout = options.fetch(:timeout, DEFAULT_TIMEOUT)
+      @runner_timeout = options.fetch(:runner_timeout, RUNNER_TIMEOUT)
       @mutex = Mutex.new
       @runs = []
-      @active = nil
-      @active_handle = nil
+      @active = {}
+      @active_handles = {}
       @next_id = 0
-      @secrets = []
+    end
+
+    def action_names
+      ACTIONS
     end
 
     # Validates raw dashboard options and returns the argv to execute. Exposed
     # separately from `start` so option handling is unit-testable without
-    # spawning anything.
-    def build_plan(raw_options)
+    # spawning anything. Defaults to the archive action for compatibility.
+    def build_plan(raw_options, action = 'archive')
+      action = action.to_s
       data = raw_options.is_a?(Hash) ? raw_options : nil
       raise InvalidOption, 'request body must be a JSON object' unless data
       data = data.each_with_object({}) { |(key, value), out| out[key.to_s] = value }
+
+      case action
+      when 'archive' then build_archive_plan(data)
+      when 'runner' then build_runner_plan(data)
+      else raise InvalidOption, "unknown action #{action.inspect}"
+      end
+    rescue InvalidOption => e
+      { ok: false, error: e.message }
+    end
+
+    def start(raw_options, action = 'archive')
+      action = action.to_s
+      plan = build_plan(raw_options, action)
+      return { ok: false, error: plan[:error], status: 400 } unless plan[:ok]
+
+      @mutex.synchronize do
+        key = plan[:concurrency_key]
+        if @active.key?(key)
+          message =
+            if action == 'archive'
+              'an archive run is already in progress'
+            else
+              "a #{action} action is already in progress for #{key.split(':', 2).last}"
+            end
+          return { ok: false, error: message, status: 409 }
+        end
+
+        @next_id += 1
+        now = @clock.call
+        run = {
+          'id' => @next_id,
+          'action' => action,
+          'mode' => plan[:mode],
+          'status' => 'running',
+          'command' => plan[:command],
+          'options' => plan[:options],
+          'started_at' => now.utc.iso8601,
+          'finished_at' => nil,
+          'exit_code' => nil,
+          'canceled' => false,
+          'timed_out' => false,
+          'error' => nil,
+          'output' => +'',
+          'bytes' => 0,
+          'truncated' => false
+        }
+        handle = RunHandle.new
+        @runs.unshift(run)
+        trim_runs!(action)
+        @active[key] = run
+        @active_handles[key] = handle
+        env = build_env
+        secrets = env_secret_values(env)
+        argv = plan[:argv]
+        timeout = plan[:timeout] || @timeout
+        Thread.new do
+          result =
+            begin
+              @executor.call(handle, argv, env, @repo_root,
+                             proc { |chunk| append_output(run, chunk, secrets) }, timeout)
+            rescue StandardError => e
+              { exit_code: nil, canceled: false, timed_out: false, error: "#{e.class}: #{e.message}" }
+            end
+          finish_run(run, result, secrets)
+        end
+        deep_copy(run)
+      end
+    end
+
+    def summary(action = 'archive')
+      action = action.to_s
+      @mutex.synchronize do
+        action_runs = @runs.select { |item| item['action'] == action }
+        active = @active.values.select { |item| item['action'] == action }
+        {
+          'action' => action,
+          'script' => summary_script(action),
+          'running' => !active.empty?,
+          'current_run_id' => active.first ? active.first['id'] : nil,
+          'runs' => action_runs.map { |run| summary_of(run) }
+        }
+      end
+    end
+
+    def run_detail(id, action = nil)
+      @mutex.synchronize do
+        run = @runs.find { |item| item['id'].to_s == id.to_s }
+        return nil if run.nil?
+        return nil if action && run['action'] != action.to_s
+        deep_copy(run)
+      end
+    end
+
+    def cancel(id, action = nil)
+      @mutex.synchronize do
+        run = @runs.find { |item| item['id'].to_s == id.to_s }
+        return { ok: false, error: 'run not found', status: 404 } unless run
+        return { ok: false, error: 'run not found', status: 404 } if action && run['action'] != action.to_s
+        key = active_key_for(run)
+        return { ok: false, error: 'run is not active', status: 409, run: deep_copy(run) } unless key
+        handle = @active_handles[key]
+        if handle
+          handle.cancel_requested = true
+          if handle.pid
+            begin
+              Process.kill('TERM', -handle.pid)
+            rescue StandardError
+              nil
+            end
+          end
+        end
+        { ok: true, run: deep_copy(run) }
+      end
+    end
+
+    private
+
+    def summary_script(action)
+      return 'script/archive_done_linear_tickets.rb' if action == 'archive'
+      return 'ci-runner/bin/ci-runner' if action == 'runner'
+      nil
+    end
+
+    def active_key_for(run)
+      @active.each do |key, active_run|
+        return key if active_run.equal?(run)
+      end
+      nil
+    end
+
+    def trim_runs!(action)
+      active_ids = @active.values.map { |run| run['id'] }
+      action_runs = @runs.select { |item| item['action'] == action }
+      keep = action_runs.first(MAX_RUNS).map { |item| item['id'] }
+      active_ids.each do |id|
+        keep << id unless keep.include?(id)
+      end
+      @runs = @runs.select { |item| item['action'] != action || keep.include?(item['id']) }
+    end
+
+    def build_archive_plan(data)
       unknown = data.keys - ALLOWED_OPTIONS
       raise InvalidOption, "unknown option(s): #{unknown.join(', ')}" unless unknown.empty?
 
@@ -202,98 +361,82 @@ module RunnerDashboard
         'dry_run' => dry_run,
         'confirm' => confirm
       }
-      { ok: true, argv: argv, options: normalized, command: display_command(argv) }
-    rescue InvalidOption => e
-      { ok: false, error: e.message }
+      {
+        ok: true,
+        action: 'archive',
+        argv: argv,
+        options: normalized,
+        command: display_command(argv),
+        mode: dry_run ? 'dry-run' : 'archive',
+        concurrency_key: 'archive',
+        timeout: @timeout
+      }
     end
 
-    def start(raw_options)
-      plan = build_plan(raw_options)
-      return { ok: false, error: plan[:error], status: 400 } unless plan[:ok]
+    def build_runner_plan(data)
+      unknown = data.keys - RUNNER_ALLOWED_OPTIONS
+      raise InvalidOption, "unknown option(s): #{unknown.join(', ')}" unless unknown.empty?
 
-      @mutex.synchronize do
-        if @active
-          return { ok: false, error: 'an archive run is already in progress', status: 409 }
-        end
-        @next_id += 1
-        now = @clock.call
-        run = {
-          'id' => @next_id,
-          'mode' => plan[:options]['dry_run'] ? 'dry-run' : 'archive',
-          'status' => 'running',
-          'command' => plan[:command],
-          'options' => plan[:options],
-          'started_at' => now.utc.iso8601,
-          'finished_at' => nil,
-          'exit_code' => nil,
-          'canceled' => false,
-          'timed_out' => false,
-          'error' => nil,
-          'output' => +'',
-          'bytes' => 0,
-          'truncated' => false
-        }
-        handle = RunHandle.new
-        @runs.unshift(run)
-        @runs = @runs.first(MAX_RUNS)
-        @active = run
-        @active_handle = handle
-        env = build_env
-        @secrets = env_secret_values(env)
-        argv = plan[:argv]
-        Thread.new do
-          result =
-            begin
-              @executor.call(handle, argv, env, @repo_root,
-                             proc { |chunk| append_output(run, chunk) }, @timeout)
-            rescue StandardError => e
-              { exit_code: nil, canceled: false, timed_out: false, error: "#{e.class}: #{e.message}" }
-            end
-          finish_run(run, result)
-        end
-        deep_copy(run)
+      app = data['app'].to_s.strip
+      raise InvalidOption, 'app is required' if app.empty?
+      unless app =~ /\A[a-z0-9][a-z0-9_-]*\z/
+        raise InvalidOption, "invalid app #{app.inspect} (lowercase letters, digits, hyphens, underscores)"
       end
-    end
-
-    def summary
-      @mutex.synchronize do
-        {
-          'script' => 'script/archive_done_linear_tickets.rb',
-          'running' => !@active.nil?,
-          'current_run_id' => @active ? @active['id'] : nil,
-          'runs' => @runs.map { |run| summary_of(run) }
-        }
+      unless app_configured?(app)
+        raise InvalidOption, "unknown app #{app.inspect} (no ci-runner/apps/#{app}.env)"
       end
-    end
 
-    def run_detail(id)
-      @mutex.synchronize do
-        run = @runs.find { |item| item['id'].to_s == id.to_s }
-        run ? deep_copy(run) : nil
+      command = data['command'].to_s.strip.downcase
+      unless RUNNER_COMMANDS.include?(command)
+        raise InvalidOption, "command must be one of: #{RUNNER_COMMANDS.join(', ')}"
       end
-    end
 
-    def cancel(id)
-      @mutex.synchronize do
-        run = @runs.find { |item| item['id'].to_s == id.to_s }
-        return { ok: false, error: 'run not found', status: 404 } unless run
-        return { ok: false, error: 'run is not active', status: 409, run: deep_copy(run) } unless @active.equal?(run)
-        handle = @active_handle
-        if handle
-          handle.cancel_requested = true
-          if handle.pid
-            begin
-              Process.kill('TERM', -handle.pid)
-            rescue StandardError
-              nil
-            end
-          end
-        end
-        { ok: true, run: deep_copy(run) }
+      replicas = nil
+      if command == 'reset' || command == 'up'
+        replicas = normalize_replicas(data['replicas'])
+      elsif !blank?(data['replicas'])
+        raise InvalidOption, 'replicas is only valid for reset and up'
       end
+
+      confirm = data['confirm'] == true
+      force = data['force'] == true
+      unless confirm
+        raise InvalidOption, 'confirm=true is required to run a runner action'
+      end
+
+      argv = [@runner_bin, app, command]
+      display_argv = ['bin/ci-runner', app, command]
+      if replicas
+        argv << replicas.to_s
+        display_argv << replicas.to_s
+      end
+
+      normalized = {
+        'app' => app,
+        'command' => command,
+        'replicas' => replicas,
+        'confirm' => confirm,
+        'force' => force
+      }
+      {
+        ok: true,
+        action: 'runner',
+        argv: argv,
+        options: normalized,
+        command: display_command(display_argv),
+        mode: "runner-#{command}",
+        concurrency_key: "runner:#{app}",
+        timeout: @runner_timeout
+      }
     end
 
-    private
+    def app_configured?(app)
+      File.file?(File.join(@apps_dir, "#{app}.env"))
+    end
+
+    def blank?(value)
+      value.nil? || value.to_s.strip.empty?
+    end
 
     def normalize_list(value, name)
       case value
@@ -337,6 +480,16 @@ module RunnerDashboard
       raise InvalidOption, "#{name} must be an integer"
     end
 
+    def normalize_replicas(value)
+      raise InvalidOption, 'replicas is required for reset and up' if blank?(value)
+      parsed = Integer(value.to_s.strip, 10)
+      raise InvalidOption, 'replicas must be >= 1' if parsed < 1
+      raise InvalidOption, "replicas is too large (max #{MAX_REPLICAS})" if parsed > MAX_REPLICAS
+      parsed
+    rescue ArgumentError
+      raise InvalidOption, 'replicas must be an integer'
+    end
+
     def display_command(argv)
       argv.map do |arg|
         if arg =~ /\A[A-Za-z0-9_.,\/:=+@%\-]+\z/
@@ -358,25 +511,27 @@ module RunnerDashboard
 
     def env_secret_values(env)
       values = []
-      key = env['LINEAR_API_KEY'].to_s
-      values << key unless key.strip.empty?
+      %w[LINEAR_API_KEY GITHUB_PAT].each do |key|
+        value = env[key].to_s
+        values << value unless value.strip.empty?
+      end
       values
     end
 
-    def redact(text)
+    def redact(text, secrets)
       value = text.to_s
-      @secrets.each do |secret|
+      secrets.each do |secret|
         next if secret.nil? || secret.empty?
         value = value.gsub(secret, '[REDACTED]')
       end
       value
     end
 
-    def append_output(run, chunk)
+    def append_output(run, chunk, secrets)
       text = chunk.to_s.dup
       text.force_encoding('UTF-8')
       text = text.scrub('?')
-      text = redact(text)
+      text = redact(text, secrets)
       @mutex.synchronize do
         run['output'] << text
         if run['output'].bytesize > MAX_OUTPUT_BYTES
@@ -392,7 +547,7 @@ module RunnerDashboard
       end
     end
 
-    def finish_run(run, result)
+    def finish_run(run, result, secrets)
       @mutex.synchronize do
         run['finished_at'] = @clock.call.utc.iso8601
         run['exit_code'] = result[:exit_code]
@@ -400,22 +555,23 @@ module RunnerDashboard
         run['timed_out'] = result[:timed_out] == true
         if run['canceled']
           run['status'] = 'canceled'
-          run['error'] = redact(result[:error]) if result[:error]
+          run['error'] = redact(result[:error], secrets) if result[:error]
         elsif result[:timed_out]
           run['status'] = 'failed'
-          run['error'] = redact(result[:error] || 'timed out')
+          run['error'] = redact(result[:error] || 'timed out', secrets)
         elsif result[:error]
           run['status'] = 'failed'
-          run['error'] = redact(result[:error])
+          run['error'] = redact(result[:error], secrets)
         elsif result[:exit_code] == 0
           run['status'] = 'succeeded'
         else
           run['status'] = 'failed'
           run['error'] = "exited with status #{result[:exit_code].inspect}"
         end
-        if @active.equal?(run)
-          @active = nil
-          @active_handle = nil
+        key = active_key_for(run)
+        if key
+          @active.delete(key)
+          @active_handles.delete(key)
         end
       end
     end
@@ -423,6 +579,7 @@ module RunnerDashboard
     def summary_of(run)
       {
         'id' => run['id'],
+        'action' => run['action'],
         'mode' => run['mode'],
         'status' => run['status'],
         'command' => run['command'],

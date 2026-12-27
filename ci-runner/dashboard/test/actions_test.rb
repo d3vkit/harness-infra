@@ -1,8 +1,10 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
+require 'fileutils'
 require 'minitest/autorun'
 require 'time'
+require 'tmpdir'
 require_relative '../actions'
 
 class FakeExecutor
@@ -22,10 +24,24 @@ end
 class ActionsTest < Minitest::Test
   NOW = Time.utc(2026, 12, 26, 12, 0, 0)
   SCRIPT = '/tmp/repo/script/archive_done_linear_tickets.rb'
+  RUNNER = '/tmp/repo/ci-runner/bin/ci-runner'
+
+  def setup
+    @apps_dir = Dir.mktmpdir('dashboard-apps')
+    %w[kyra pamm].each do |name|
+      File.write(File.join(@apps_dir, "#{name}.env"), "REPO_OWNER=d3vkit\n")
+    end
+  end
+
+  def teardown
+    FileUtils.remove_entry(@apps_dir) if @apps_dir && Dir.exist?(@apps_dir)
+  end
 
   def make_runner(executor = nil, env: { 'SHELL' => '/bin/zsh' })
     RunnerDashboard::ActionRunner.new(
       script_path: SCRIPT,
+      runner_bin: RUNNER,
+      apps_dir: @apps_dir,
       repo_root: '/tmp/repo',
       ruby_bin: 'ruby',
       env: env,
@@ -227,5 +243,138 @@ class ActionsTest < Minitest::Test
     assert_equal RunnerDashboard::ActionRunner::MAX_RUNS, runs.length
     assert_equal 11, runs.first['id']
     assert_equal 2, runs.last['id']
+  end
+
+  def test_runner_plan_builds_reset_up_and_down_commands
+    runner = make_runner
+
+    reset = runner.build_plan({ 'app' => 'kyra', 'command' => 'reset', 'replicas' => 2, 'confirm' => true }, 'runner')
+    assert_equal true, reset[:ok]
+    assert_equal 'runner', reset[:action]
+    assert_equal [RUNNER, 'kyra', 'reset', '2'], reset[:argv]
+    assert_equal 'bin/ci-runner kyra reset 2', reset[:command]
+    assert_equal 'runner-reset', reset[:mode]
+    assert_equal 'runner:kyra', reset[:concurrency_key]
+    assert_equal({ 'app' => 'kyra', 'command' => 'reset', 'replicas' => 2, 'confirm' => true, 'force' => false },
+                 reset[:options])
+
+    up = runner.build_plan({ 'app' => 'pamm', 'command' => 'up', 'replicas' => '3', 'confirm' => true }, 'runner')
+    assert_equal true, up[:ok]
+    assert_equal [RUNNER, 'pamm', 'up', '3'], up[:argv]
+    assert_equal 'bin/ci-runner pamm up 3', up[:command]
+    assert_equal 'runner:pamm', up[:concurrency_key]
+
+    down = runner.build_plan({ 'app' => 'kyra', 'command' => 'down', 'confirm' => true }, 'runner')
+    assert_equal true, down[:ok]
+    assert_equal [RUNNER, 'kyra', 'down'], down[:argv]
+    assert_equal 'bin/ci-runner kyra down', down[:command]
+    assert_equal 'runner-down', down[:mode]
+    assert_nil down[:options]['replicas']
+  end
+
+  def test_runner_plan_requires_confirmation_and_valid_options
+    runner = make_runner
+
+    plan = runner.build_plan({ 'app' => 'kyra', 'command' => 'reset', 'replicas' => 1 }, 'runner')
+    assert_equal false, plan[:ok]
+    assert_includes plan[:error], 'confirm=true is required'
+
+    plan = runner.build_plan({ 'command' => 'down', 'confirm' => true }, 'runner')
+    assert_includes plan[:error], 'app is required'
+
+    plan = runner.build_plan({ 'app' => '../kyra', 'command' => 'down', 'confirm' => true }, 'runner')
+    assert_includes plan[:error], 'invalid app'
+
+    plan = runner.build_plan({ 'app' => 'nope', 'command' => 'down', 'confirm' => true }, 'runner')
+    assert_includes plan[:error], 'unknown app'
+
+    plan = runner.build_plan({ 'app' => 'kyra', 'command' => 'restart', 'confirm' => true }, 'runner')
+    assert_includes plan[:error], 'command must be one of'
+
+    plan = runner.build_plan({ 'app' => 'kyra', 'command' => 'reset', 'confirm' => true }, 'runner')
+    assert_includes plan[:error], 'replicas is required'
+
+    plan = runner.build_plan({ 'app' => 'kyra', 'command' => 'up', 'replicas' => 0, 'confirm' => true }, 'runner')
+    assert_includes plan[:error], 'replicas must be >= 1'
+
+    plan = runner.build_plan({ 'app' => 'kyra', 'command' => 'up', 'replicas' => 21, 'confirm' => true }, 'runner')
+    assert_includes plan[:error], 'replicas is too large'
+
+    plan = runner.build_plan({ 'app' => 'kyra', 'command' => 'down', 'replicas' => 2, 'confirm' => true }, 'runner')
+    assert_includes plan[:error], 'only valid for reset and up'
+
+    plan = runner.build_plan({ 'app' => 'kyra', 'command' => 'down', 'confirm' => true, 'bogus' => 1 }, 'runner')
+    assert_includes plan[:error], 'unknown option'
+  end
+
+  def test_runner_start_spawns_ci_runner_and_scopes_summary
+    executor = FakeExecutor.new do |_handle, _argv, _env, _chdir, output, _timeout|
+      output.call("🔻 Resetting kyra runners (down → clear registrations → up 2)…\n")
+      output.call("✅ kyra: reset to 2 fresh pair(s).\n")
+      { exit_code: 0, canceled: false, timed_out: false, error: nil }
+    end
+    runner = make_runner(executor)
+    run = runner.start({ 'app' => 'kyra', 'command' => 'reset', 'replicas' => 2, 'confirm' => true }, 'runner')
+    assert_equal 1, run['id']
+    assert_equal 'runner', run['action']
+    assert_equal 'runner-reset', run['mode']
+    assert_equal 'bin/ci-runner kyra reset 2', run['command']
+    finished = wait_for_finish(runner, 1)
+    assert_equal 'succeeded', finished['status']
+    assert_includes finished['output'], 'reset to 2 fresh pair(s)'
+    assert_equal [RUNNER, 'kyra', 'reset', '2'], executor.calls.first[:argv]
+    assert_equal '/tmp/repo', executor.calls.first[:chdir]
+
+    runner_summary = runner.summary('runner')
+    assert_equal 'ci-runner/bin/ci-runner', runner_summary['script']
+    assert_equal 'runner', runner_summary['action']
+    assert_equal 1, runner_summary['runs'].length
+    assert_equal 'runner-reset', runner_summary['runs'].first['mode']
+    assert_equal 0, runner.summary('archive')['runs'].length
+    assert_equal 'script/archive_done_linear_tickets.rb', runner.summary('archive')['script']
+
+    assert_equal 'succeeded', runner.run_detail(1, 'runner')['status']
+    assert_nil runner.run_detail(1, 'archive')
+    assert_equal 404, runner.cancel(1, 'archive')[:status]
+  end
+
+  def test_runner_concurrency_is_per_app_and_independent_of_archive
+    gate = Queue.new
+    executor = FakeExecutor.new do |_handle, _argv, _env, _chdir, _output, _timeout|
+      gate.pop
+      { exit_code: 0, canceled: false, timed_out: false, error: nil }
+    end
+    runner = make_runner(executor)
+
+    first = runner.start({ 'app' => 'kyra', 'command' => 'reset', 'replicas' => 1, 'confirm' => true }, 'runner')
+    second = runner.start({ 'app' => 'kyra', 'command' => 'up', 'replicas' => 2, 'confirm' => true }, 'runner')
+    assert_equal false, second[:ok]
+    assert_equal 409, second[:status]
+    assert_includes second[:error], 'already in progress for kyra'
+
+    other_app = runner.start({ 'app' => 'pamm', 'command' => 'reset', 'replicas' => 1, 'confirm' => true }, 'runner')
+    assert_equal true, other_app.is_a?(Hash) && other_app['status'] == 'running'
+    archive = runner.start({ 'dry_run' => true })
+    assert_equal true, archive.is_a?(Hash) && archive['status'] == 'running'
+
+    3.times { gate << :go }
+    assert_equal 'succeeded', wait_for_finish(runner, first['id'])['status']
+    assert_equal 'succeeded', wait_for_finish(runner, other_app['id'])['status']
+    assert_equal 'succeeded', wait_for_finish(runner, archive['id'])['status']
+    assert_equal 2, runner.summary('runner')['runs'].length
+    assert_equal 1, runner.summary('archive')['runs'].length
+  end
+
+  def test_runner_output_redacts_github_pat
+    secret = 'github_pat_test_secret_value'
+    executor = FakeExecutor.new do |_handle, _argv, _env, _chdir, output, _timeout|
+      output.call("token=#{secret}\n")
+      { exit_code: 0, canceled: false, timed_out: false, error: nil }
+    end
+    runner = make_runner(executor, env: { 'SHELL' => '/bin/zsh', 'GITHUB_PAT' => secret })
+    run = runner.start({ 'app' => 'kyra', 'command' => 'down', 'confirm' => true }, 'runner')
+    finished = wait_for_finish(runner, run['id'])
+    assert_includes finished['output'], '[REDACTED]'
+    refute_includes finished['output'], secret
   end
 end

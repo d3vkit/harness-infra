@@ -44,6 +44,7 @@ PARTICIPANTS=(
   "terminal-ai:terminal-ai"
   "vampire:games/vampire"
   "pirates-life:games/pirates_life"
+  "harness-infra:harness-infra"
 )
 
 FAIL=0

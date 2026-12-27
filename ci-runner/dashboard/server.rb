@@ -3,8 +3,9 @@
 
 # Local web dashboard for the shared self-hosted CI runners. Serves the UI from
 # public/, a read-only JSON snapshot at /api/status, live job logs, and local
-# maintenance actions (the Linear ticket archiver). Polls Docker, runner logs
-# and GitHub in a background thread; binds 127.0.0.1 by default.
+# maintenance actions (the Linear ticket archiver and runner recovery actions).
+# Polls Docker, runner logs and GitHub in a background thread; binds 127.0.0.1
+# by default.
 #
 # Ruby 2.6 syntax floor (see collector.rb).
 
@@ -257,8 +258,8 @@ module RunnerDashboard
     def route(client, request, head)
       path = request[:path]
       method = request[:method]
-      if path == '/api/actions/archive' || path.start_with?('/api/actions/archive/')
-        handle_archive_action(client, request, head)
+      if (match = path.match(%r{\A/api/actions/([A-Za-z0-9_-]+)(?:/|\z)}))
+        handle_action(client, request, head, match[1])
         return
       end
       unless %w[GET HEAD].include?(method)
@@ -357,72 +358,130 @@ module RunnerDashboard
       nil
     end
 
-    def handle_archive_action(client, request, head)
+    def handle_action(client, request, head, action)
+      unless RunnerDashboard::ActionRunner::ACTIONS.include?(action)
+        send_text(client, 404, 'Not Found', "Not found\n", head)
+        return
+      end
       path = request[:path]
       method = request[:method]
-      if path == '/api/actions/archive'
-        unless %w[GET HEAD].include?(method)
-          send_response(client, 405, 'Method Not Allowed',
-                        { 'Allow' => 'GET, HEAD', 'Content-Type' => 'application/json; charset=utf-8' },
-                        '{"error":"method not allowed"}', head)
-          return
-        end
-        summary = @actions.summary
-        summary = summary.merge('actions_enabled' => loopback_host?, 'bind_host' => @host)
-        send_json(client, summary, head)
-      elsif path == '/api/actions/archive/runs'
-        unless method == 'POST'
-          send_response(client, 405, 'Method Not Allowed',
-                        { 'Allow' => 'POST', 'Content-Type' => 'application/json; charset=utf-8' },
-                        '{"error":"method not allowed"}', head)
-          return
-        end
-        return unless authorize_action!(client, request, head)
-        payload = parse_action_body(client, request, head)
-        return if payload.nil?
-        result = @actions.start(payload)
-        if result.is_a?(Hash) && result[:ok] == false
-          status = result[:status] || 400
-          send_json(client, { 'error' => result[:error] }, head, status, reason_for(status))
-        else
-          send_json(client, result, head)
-        end
-      elsif (match = path.match(%r{\A/api/actions/archive/runs/(\d+)\z}))
-        unless %w[GET HEAD].include?(method)
-          send_response(client, 405, 'Method Not Allowed',
-                        { 'Allow' => 'GET, HEAD', 'Content-Type' => 'application/json; charset=utf-8' },
-                        '{"error":"method not allowed"}', head)
-          return
-        end
-        run = @actions.run_detail(match[1])
-        if run
-          send_json(client, run, head)
-        else
-          send_json(client, { 'error' => 'run not found' }, head, 404, 'Not Found')
-        end
-      elsif (match = path.match(%r{\A/api/actions/archive/runs/(\d+)/cancel\z}))
-        unless method == 'POST'
-          send_response(client, 405, 'Method Not Allowed',
-                        { 'Allow' => 'POST', 'Content-Type' => 'application/json; charset=utf-8' },
-                        '{"error":"method not allowed"}', head)
-          return
-        end
-        return unless authorize_action!(client, request, head)
-        result = @actions.cancel(match[1])
-        if result.is_a?(Hash) && result[:ok] == false
-          status = result[:status] || 400
-          payload = { 'error' => result[:error] }
-          payload['run'] = result[:run] if result[:run]
-          send_json(client, payload, head, status, reason_for(status))
-        else
-          send_json(client, result, head)
-        end
+      if path == "/api/actions/#{action}"
+        handle_action_summary(client, method, head, action)
+      elsif path == "/api/actions/#{action}/runs"
+        handle_action_start(client, request, head, action)
+      elsif (match = path.match(%r{\A/api/actions/#{Regexp.escape(action)}/runs/(\d+)\z}))
+        handle_action_detail(client, method, head, action, match[1])
+      elsif (match = path.match(%r{\A/api/actions/#{Regexp.escape(action)}/runs/(\d+)/cancel\z}))
+        handle_action_cancel(client, request, head, action, match[1])
       else
         send_text(client, 404, 'Not Found', "Not found\n", head)
       end
     rescue StandardError => e
       log("action error: #{e.class}: #{e.message}")
       send_json(client, { 'error' => 'action failed' }, head, 500, 'Internal Server Error')
+    end
+
+    def handle_action_summary(client, method, head, action)
+      unless %w[GET HEAD].include?(method)
+        send_response(client, 405, 'Method Not Allowed',
+                      { 'Allow' => 'GET, HEAD', 'Content-Type' => 'application/json; charset=utf-8' },
+                      '{"error":"method not allowed"}', head)
+        return
+      end
+      summary = @actions.summary(action)
+      summary = summary.merge('actions_enabled' => loopback_host?, 'bind_host' => @host)
+      send_json(client, summary, head)
+    end
+
+    def handle_action_start(client, request, head, action)
+      unless request[:method] == 'POST'
+        send_response(client, 405, 'Method Not Allowed',
+                      { 'Allow' => 'POST', 'Content-Type' => 'application/json; charset=utf-8' },
+                      '{"error":"method not allowed"}', head)
+        return
+      end
+      return unless authorize_action!(client, request, head)
+      payload = parse_action_body(client, request, head)
+      return if payload.nil?
+      if action == 'runner'
+        guard = runner_busy_guard(payload)
+        if guard
+          send_json(client, guard, head, 409, reason_for(409))
+          return
+        end
+      end
+      result = @actions.start(payload, action)
+      if result.is_a?(Hash) && result[:ok] == false
+        status = result[:status] || 400
+        send_json(client, { 'error' => result[:error] }, head, status, reason_for(status))
+      else
+        send_json(client, result, head)
+      end
+    end
+
+    def handle_action_detail(client, method, head, action, id)
+      unless %w[GET HEAD].include?(method)
+        send_response(client, 405, 'Method Not Allowed',
+                      { 'Allow' => 'GET, HEAD', 'Content-Type' => 'application/json; charset=utf-8' },
+                      '{"error":"method not allowed"}', head)
+        return
+      end
+      run = @actions.run_detail(id, action)
+      if run
+        send_json(client, run, head)
+      else
+        send_json(client, { 'error' => 'run not found' }, head, 404, 'Not Found')
+      end
+    end
+
+    def handle_action_cancel(client, request, head, action, id)
+      unless request[:method] == 'POST'
+        send_response(client, 405, 'Method Not Allowed',
+                      { 'Allow' => 'POST', 'Content-Type' => 'application/json; charset=utf-8' },
+                      '{"error":"method not allowed"}', head)
+        return
+      end
+      return unless authorize_action!(client, request, head)
+      result = @actions.cancel(id, action)
+      if result.is_a?(Hash) && result[:ok] == false
+        status = result[:status] || 400
+        payload = { 'error' => result[:error] }
+        payload['run'] = result[:run] if result[:run]
+        send_json(client, payload, head, status, reason_for(status))
+      else
+        send_json(client, result, head)
+      end
+    end
+
+    # Reset/down kill any job in flight on the app's pairs. Refuse unless the
+    # caller explicitly forces it, so a routine recovery click can't silently
+    # terminate a running CI job.
+    def runner_busy_guard(payload)
+      command = payload['command'].to_s.strip.downcase
+      return nil unless %w[reset down].include?(command)
+      return nil if payload['force'] == true
+      app = payload['app'].to_s.strip
+      return nil if app.empty?
+      busy = busy_pair_names(app)
+      return nil if busy.empty?
+      {
+        'error' => "#{app} has a running job on #{busy.join(', ')} — reset/down would kill it. " \
+                   'Wait for the job to finish or retry with force=true.'
+      }
+    end
+
+    def busy_pair_names(app)
+      data = snapshot
+      return [] unless data
+      app_data = (data['apps'] || []).find { |item| item['app'] == app }
+      return [] unless app_data
+      (app_data['pairs'] || []).select do |pair|
+        lifecycle = pair['lifecycle'] || {}
+        github = pair['github'] || {}
+        pair['current_job'] || lifecycle['state'] == 'busy' || github['busy'] == true
+      end.map do |pair|
+        pair['runner_name'] || "pair #{pair['index']}"
+      end
     end
 
     def handle_job_log(client, app, job_id, head)

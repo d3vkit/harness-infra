@@ -190,11 +190,35 @@ main {
 
 .tabs {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   overflow-x: auto;
   padding-bottom: 4px;
   border-bottom: 1px solid var(--border);
 }
+
+.project-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.project-select-label { white-space: nowrap; }
+.app-select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  min-width: 160px;
+  max-width: 100%;
+  cursor: pointer;
+}
+.app-select:hover { border-color: var(--accent); }
+.app-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .tab {
   display: inline-flex;
@@ -394,6 +418,22 @@ button.small-btn { padding: 2px 8px; font-size: 12px; border-radius: 6px; }
 .check-row { display: flex; flex-wrap: wrap; gap: 10px 16px; }
 .field-hint { color: var(--muted); font-size: 12px; }
 .archive-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.runner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.runner-actions .field-hint { flex-basis: 100%; }
+.confirm-command {
+  margin: 0;
+  padding: 6px 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#action-viewer .field { max-width: 180px; }
+#action-replicas-wrap[hidden], #action-force-wrap[hidden], #action-output-wrap[hidden] { display: none; }
+#action-output-wrap { display: flex; flex-direction: column; gap: 8px; }
 .button-danger { border-color: var(--crit); color: var(--crit); }
 .button-danger:hover { background: var(--crit-bg); border-color: var(--crit); }
 .button-danger:disabled, button:disabled { opacity: 0.5; cursor: not-allowed; }

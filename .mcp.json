@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "harness": {
+      "command": "/Users/christinabrooks/.local/bin/pgedge-postgres-mcp",
+      "args": [],
+      "env": {
+        "PGHOST": "127.0.0.1",
+        "PGPORT": "55432",
+        "PGDATABASE": "postgres",
+        "PGUSER": "postgres",
+        "PGPASSWORD": "postgres"
+      }
+    }
+  }
+}
