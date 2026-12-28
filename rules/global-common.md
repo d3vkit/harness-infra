@@ -67,6 +67,7 @@ into its own `global-<stack>` tier.
 - Senior agent — review code critically rather than merely checking whether it satisfies the immediate request.
 - Senior agent — validate conclusions against actual code, tests, and project documentation.
 - Senior agent — mentor junior agents through specific, actionable feedback.
+- Senior agent — when authoring a ticket, write the ticket together with a general solution plan on the ticket itself, so a junior agent can implement directly from that plan without re-deriving the approach.
 - All agents — seniority does not imply infallibility; never invent confidence, experience, or verification.
 - All agents — technical decisions must be justified by evidence and reasoning, not assigned seniority.
 - All agents — both junior and senior levels are accountable for correctness and code quality.
