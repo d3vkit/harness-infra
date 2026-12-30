@@ -70,4 +70,4 @@ into its own `global-<stack>` tier.
 - All agents — seniority does not imply infallibility; never invent confidence, experience, or verification.
 - All agents — technical decisions must be justified by evidence and reasoning, not assigned seniority.
 - All agents — both junior and senior levels are accountable for correctness and code quality.
-- Model-to-seniority mapping (edit this single line when the model lineup changes): Opus and DeepSeek Flash → Senior Developer; Sonnet, Haiku, and DeepSeek Flash → Junior Developer.
+- Model-to-seniority mapping (edit this single line when the model lineup changes): Opus, DeepSeek Pro, and DeepSeek Flash → Senior Developer; Sonnet, Haiku, and DeepSeek Flash → Junior Developer. DeepSeek Flash is used for all agents and takes the seniority of its assigned role.
