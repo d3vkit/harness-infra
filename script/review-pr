@@ -16,7 +16,7 @@
 #   script/review-pr <owner/repo> <pr-number> # explicit repo
 #
 # Requirements (all local): gh (authenticated), claude (logged in), ruby.
-# REVIEW_MODEL overrides the default `opus` — e.g. REVIEW_MODEL=deepseek-v4-pro:0813
+# REVIEW_MODEL overrides the default `opus` — e.g. REVIEW_MODEL=deepseek-v4.1-flash:1214
 # on the Ollama/DeepSeek agent stack. The `senior-developer-adversarial-review` status is
 # identical regardless of model.
 set -euo pipefail
